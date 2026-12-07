@@ -1,0 +1,11 @@
+{
+  "name": "CuNNy-4x16-NVL",
+  "author": "Azuuuma",
+  "flags": [],
+  "api_version": 1,
+  "publish": {
+    "tags": ["galgame", "upscaling", "gamescope", "cunny"],
+    "description": "One-click gamescope-cunny upscaling launch options for Galgames on SteamOS",
+    "image": ""
+  }
+}
