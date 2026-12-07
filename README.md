@@ -64,5 +64,6 @@
 
 感谢以下开源项目：
 - [Gamescope](https://github.com/ValveSoftware/gamescope)
+- [Gamescope PR #2072]https://github.com/ValveSoftware/gamescope/pull/2072
 - [CuNNy](https://github.com/funnyplanter/CuNNy)
 - [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader)
