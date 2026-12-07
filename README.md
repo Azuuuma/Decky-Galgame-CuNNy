@@ -1,4 +1,4 @@
-# gamescope-cunny-steamos
+# Decky-Galgame-cuNNy
 类似magpie的超分功能，在SteamOS玩Galgame也能超分
 
 在 SteamOS（支持游戏模式与桌面模式）上，通过定制版 gamescope 挂载 CuNNy-4x16-NVL
