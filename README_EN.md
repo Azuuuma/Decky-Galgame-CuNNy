@@ -64,5 +64,6 @@ This repository follows the GPL-3.0 open-source license as well as the licenses 
 
 Thanks to the following open-source projects:
 - [Gamescope](https://github.com/ValveSoftware/gamescope)
+- [Gamescope PR #2072]https://github.com/ValveSoftware/gamescope/pull/2072
 - [CuNNy](https://github.com/funnyplanter/CuNNy)
 - [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader)
