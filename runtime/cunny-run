@@ -3,53 +3,7 @@ W_IN="$1"
 H_IN="$2"
 shift 2
 
-if pgrep -x plasmashell >/dev/null 2>&1 || [ "${XDG_CURRENT_DESKTOP:-}" = "KDE" ]; then
-  echo "MODE=desktop" > /tmp/cunny-run.log
-  exec env LD_PRELOAD="" RADV_DEBUG=syncshaders ENABLE_GAMESCOPE_WSI=0 \
-    DXVK_CONFIG="d3d9.maxFrameRate=60;dxgi.maxFrameRate=60" \
-    "$HOME/.local/bin/gamescope-cunny" -w "$W_IN" -h "$H_IN" -W "$W_OUT" -H "$H_OUT" -r 60 -f \
-    --force-composition --disable-color-management --filter anime4k -- "$@"
-fi
-
-APPID="${SteamAppId:-0}"
-IS_NON_STEAM=0
-if [ "$APPID" = "0" ] || [ -z "$APPID" ] || [ "$APPID" -ge 2147483648 ] 2>/dev/null; then
-  IS_NON_STEAM=1
-  if [ "$APPID" = "0" ] || [ -z "$APPID" ]; then
-    [ -n "${SteamGameId:-}" ] && APPID=$(python3 -c 'import sys; print(int(sys.argv[1]) >> 32)' "$SteamGameId")
-  fi
-fi
-
-{
-  echo "MODE=gamemode DISPLAY=${DISPLAY:-} SteamAppId=${SteamAppId:-} SteamGameId=${SteamGameId:-} IS_NON_STEAM=$IS_NON_STEAM INIT_APPID=$APPID"
-  xprop -d :0 -root GAMESCOPECTRL_BASELAYER_APPID 2>&1
-} > /tmp/cunny-run.log
-
-if [ "$IS_NON_STEAM" = "1" ]; then
-  (
-    TARGET_DISP="${DISPLAY:-:1}"
-    for i in $(seq 1 40); do
-      ROOT_ID=$(xprop -d :0 -root GAMESCOPECTRL_BASELAYER_APPID 2>/dev/null | grep -oE '[0-9]+' | grep -vE '^(769|413091|0)$' | head -n 1)
-      TAG_ID="${ROOT_ID:-$APPID}"
-      if xprop -d "$TARGET_DISP" -name "gamescope" -f STEAM_GAME 32c -set STEAM_GAME "$TAG_ID" 2>/dev/null; then
-        echo "TAGGED by name disp=$TARGET_DISP tag_id=$TAG_ID try=$i" >> /tmp/cunny-run.log
-        exit 0
-      fi
-      for wid in $(xprop -d "$TARGET_DISP" -root _NET_CLIENT_LIST 2>/dev/null | grep -oE '0x[0-9a-fA-F]+'); do
-        if xprop -d "$TARGET_DISP" -id "$wid" WM_NAME WM_CLASS 2>/dev/null | grep -qi "gamescope"; then
-          xprop -d "$TARGET_DISP" -id "$wid" -f STEAM_GAME 32c -set STEAM_GAME "$TAG_ID" >> /tmp/cunny-run.log 2>&1
-          echo "TAGGED wid=$wid disp=$TARGET_DISP tag_id=$TAG_ID try=$i" >> /tmp/cunny-run.log
-          exit 0
-        fi
-      done
-      sleep 0.5
-    done
-    echo "TIMEOUT: no gamescope window found on $TARGET_DISP" >> /tmp/cunny-run.log
-    xprop -d :0 -root GAMESCOPECTRL_BASELAYER_APPID >> /tmp/cunny-run.log 2>&1
-  ) &
-fi
-
-# Auto-detect active display resolution (W_OUT / H_OUT)
+# Auto-detect active display resolution (W_OUT / H_OUT) for both Desktop and Gaming Mode
 RES_OUT=$(python3 - << 'PY_RES'
 import glob, os, re, subprocess
 
@@ -106,9 +60,55 @@ W_OUT=${RES_OUT% *}
 H_OUT=${RES_OUT#* }
 W_OUT=${W_OUT:-1920}
 H_OUT=${H_OUT:-1080}
-echo "AUTO_OUT=${W_OUT}x${H_OUT}" >> /tmp/cunny-run.log
+
+if pgrep -x plasmashell >/dev/null 2>&1 || [ "${XDG_CURRENT_DESKTOP:-}" = "KDE" ]; then
+  echo "MODE=desktop AUTO_OUT=${W_OUT}x${H_OUT} SESSION=${XDG_SESSION_TYPE:-unknown} WAYLAND=${WAYLAND_DISPLAY:-none}" > /tmp/cunny-run.log
+  if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+    exec env LD_PRELOAD="" RADV_DEBUG=syncshaders ENABLE_GAMESCOPE_WSI=0       DXVK_CONFIG="d3d9.maxFrameRate=60;dxgi.maxFrameRate=60"       "$HOME/.local/bin/gamescope-cunny" -w "$W_IN" -h "$H_IN" -W "$W_OUT" -H "$H_OUT" -r 60 -f       --force-composition --disable-color-management --backend wayland --filter anime4k -- "$@" 2> /tmp/cunny-run-err.log
+  else
+    exec env LD_PRELOAD="" RADV_DEBUG=syncshaders ENABLE_GAMESCOPE_WSI=0 SDL_VIDEODRIVER=x11       DXVK_CONFIG="d3d9.maxFrameRate=60;dxgi.maxFrameRate=60"       "$HOME/.local/bin/gamescope-cunny" -w "$W_IN" -h "$H_IN" -W "$W_OUT" -H "$H_OUT" -r 60 -f       --force-composition --disable-color-management --backend sdl --filter anime4k -- "$@" 2> /tmp/cunny-run-err.log
+  fi
+fi
+
+APPID="${SteamAppId:-0}"
+IS_NON_STEAM=0
+if [ "$APPID" = "0" ] || [ -z "$APPID" ] || [ "$APPID" -ge 2147483648 ] 2>/dev/null; then
+  IS_NON_STEAM=1
+  if [ "$APPID" = "0" ] || [ -z "$APPID" ]; then
+    [ -n "${SteamGameId:-}" ] && APPID=$(python3 -c 'import sys; print(int(sys.argv[1]) >> 32)' "$SteamGameId")
+  fi
+fi
+
+{
+  echo "MODE=gamemode AUTO_OUT=${W_OUT}x${H_OUT} DISPLAY=${DISPLAY:-} SteamAppId=${SteamAppId:-} SteamGameId=${SteamGameId:-} IS_NON_STEAM=$IS_NON_STEAM INIT_APPID=$APPID"
+  xprop -d :0 -root GAMESCOPECTRL_BASELAYER_APPID 2>&1
+} > /tmp/cunny-run.log
+
+if [ "$IS_NON_STEAM" = "1" ]; then
+  (
+    TARGET_DISP="${DISPLAY:-:1}"
+    for i in $(seq 1 40); do
+      ROOT_ID=$(xprop -d :0 -root GAMESCOPECTRL_BASELAYER_APPID 2>/dev/null | grep -oE '[0-9]+' | grep -vE '^(769|413091|0)$' | head -n 1)
+      TAG_ID="${ROOT_ID:-$APPID}"
+      if xprop -d "$TARGET_DISP" -name "gamescope" -f STEAM_GAME 32c -set STEAM_GAME "$TAG_ID" 2>/dev/null; then
+        echo "TAGGED by name disp=$TARGET_DISP tag_id=$TAG_ID try=$i" >> /tmp/cunny-run.log
+        exit 0
+      fi
+      for wid in $(xprop -d "$TARGET_DISP" -root _NET_CLIENT_LIST 2>/dev/null | grep -oE '0x[0-9a-fA-F]+'); do
+        if xprop -d "$TARGET_DISP" -id "$wid" WM_NAME WM_CLASS 2>/dev/null | grep -qi "gamescope"; then
+          xprop -d "$TARGET_DISP" -id "$wid" -f STEAM_GAME 32c -set STEAM_GAME "$TAG_ID" >> /tmp/cunny-run.log 2>&1
+          echo "TAGGED wid=$wid disp=$TARGET_DISP tag_id=$TAG_ID try=$i" >> /tmp/cunny-run.log
+          exit 0
+        fi
+      done
+      sleep 0.5
+    done
+    echo "TIMEOUT: no gamescope window found on $TARGET_DISP" >> /tmp/cunny-run.log
+    xprop -d :0 -root GAMESCOPECTRL_BASELAYER_APPID >> /tmp/cunny-run.log 2>&1
+  ) &
+fi
 
 exec env RADV_DEBUG=syncshaders ENABLE_GAMESCOPE_WSI=0 SDL_VIDEODRIVER=x11 \
   DXVK_CONFIG="d3d9.maxFrameRate=60;dxgi.maxFrameRate=60" \
-  "$HOME/.local/bin/gamescope-cunny" -w "$W_IN" -h "$H_IN" -W 3840 -H 2160 -r 60 -f \
+  "$HOME/.local/bin/gamescope-cunny" -w "$W_IN" -h "$H_IN" -W "$W_OUT" -H "$H_OUT" -r 60 -f \
   --force-composition --disable-color-management --backend sdl --filter anime4k -- "$@" 2> /tmp/cunny-run-err.log

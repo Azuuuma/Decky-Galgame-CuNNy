@@ -1,73 +1,99 @@
-# Decky-Galgame-cuNNy
-所有内容均由 AI 生成制作
+# Decky Plugin Template [![Chat](https://img.shields.io/badge/chat-on%20discord-7289da.svg)](https://deckbrew.xyz/discord)
 
-简体中文 | [日本語](README_JA.md) | [English](README_EN.md)
+Reference example for using [decky-frontend-lib](https://github.com/SteamDeckHomebrew/decky-frontend-lib) (@decky/ui) in a [decky-loader](https://github.com/SteamDeckHomebrew/decky-loader) plugin.
 
-类似 Windows 下 Magpie 的超分辨率功能，在 SteamOS 游玩 Galgame 也能轻松开启神经网络超分
+### **Please also refer to the [wiki](https://wiki.deckbrew.xyz/en/user-guide/home#plugin-development) for important information on plugin development and submissions/updates. currently documentation is split between this README and the wiki which is something we are hoping to rectify in the future.**  
 
-通过 Decky Loader 插件与定制版 gamescope 挂载 CuNNy-4x16-NVL 着色器，将低分辨率 Galgame（720p / 1080p）实时超分并自动适配当前显示器分辨率输出（支持 4K / 2K / 1080p 外接显示器及 Steam Deck）
+## Developers
 
-<img width="3838" height="2158" alt="スクリーンショット_20261203_184840cunny" src="https://github.com/user-attachments/assets/9ae73d3b-2cc8-48d5-bde6-68a550e0f8ee" />
-<img width="3838" height="2158" alt="スクリーンショット_20261203_184928original" src="https://github.com/user-attachments/assets/1c5b628f-0934-4b58-9195-b491df4beede" />
+### Dependencies
 
----
+This template relies on the user having Node.js v16.14+ and `pnpm` (v9) installed on their system.  
+Please make sure to install pnpm v9 to prevent issues with CI during plugin submission.  
+`pnpm` can be downloaded from `npm` itself which is recommended.
 
-# 特性
+#### Linux
 
-- 不破坏 SteamOS 只读系统：所有运行文件均安装在用户目录（~/.local/bin），无需解锁只读分区，不受 SteamOS 系统更新影响
-- 支持游戏模式与非 Steam 游戏：启动脚本自动处理嵌套 gamescope 环境变量与 xprop 窗口标记，解决非 Steam 游戏在游戏模式下黑屏或无声音的问题
-- 自动适配输出分辨率：启动时自动识别当前活跃显示器分辨率（外接显示器优先，掌机模式自动适配 1280x800），无需手动修改脚本
-- 内置 40+ Galgame 引擎与图形接口检测：自动扫描游戏目录识别引擎及 DirectX 版本（DDraw / D3D8 / D3D9 / D3D11 等），智能推荐是否开启 PROTON_USE_WINED3D
-- 插件内一键导入与清理：无需敲命令行，在游戏模式下即可导入运行包、清理安装包，以及一键卸载已注入文件
-- 安全备份与还原：自动备份游戏原有的启动项，随时可一键还原；界面支持简体中文 / 日本語 / English
+```bash
+sudo npm i -g pnpm@9
+```
 
----
+If you would like to build plugins that have their own custom backends, Docker is required as it is used by the Decky CLI tool.
 
-# 安装方式
+### Making your own plugin
 
-请先确保你的 SteamOS 已安装 Decky Loader
+1. You can fork this repo or utilize the "Use this template" button on Github.
+2. In your local fork/own plugin-repository run these commands:
+   1. ``pnpm i``
+   2. ``pnpm run build``
+   - These setup pnpm and build the frontend code for testing.
+3. Consult the [decky-frontend-lib](https://github.com/SteamDeckHomebrew/decky-frontend-lib) repository for ways to accomplish your tasks.
+   - Documentation and examples are still rough, 
+   - Decky loader primarily targets Steam Deck hardware so keep this in mind when developing your plugin.
+4. If using VSCodium/VSCode, run the `setup` and `build` and `deploy` tasks. If not using VSCodium etc. you can derive your own makefile or just manually utilize the scripts for these commands as you see fit.
 
-1. 前往本仓库的 [Releases](https://github.com/Azuuuma/Decky-Galgame-cuNNy/releases) 页面，下载以下两个文件：
-   - Decky-Galgame-cuNNy.zip（Decky 插件本体）
-   - cuNNy-4x16-NVL.tar.gz（超分运行包，约 2MB）
-2. 将 cuNNy-4x16-NVL.tar.gz 保留在下载目录 ~/Downloads/ 中（无需手动解压）
-3. 切回 SteamOS 游戏模式：
-   - 打开 Decky 设置，开启开发者模式（Developer Mode）
-   - 选择从 ZIP 安装插件（Install Plugin from ZIP），选中 Decky-Galgame-cuNNy.zip 完成安装
-4. 在 Decky 侧边栏打开 CuNNy-4x16-NVL 插件，点击顶部的「导入cuNNy」按钮
-5. 导入完成后，可按页面提示直接点击「删除压缩包」释放下载目录空间
+If you use VSCode or it's derivatives (we suggest [VSCodium](https://vscodium.com/)!) just run the `setup` and `build` tasks. It's really that simple.
 
----
+#### Other important information
 
-# 使用方法
+Everytime you change the frontend code (`index.tsx` etc) you will need to rebuild using the commands from step 2 above or the build task if you're using vscode or a derivative.
 
-1. 在插件中选择要配置的 Steam 游戏或非 Steam 游戏
-2. 选择游戏的原生分辨率（大多数 Galgame 使用 1280x720 或 1920x1080）
-3. 根据需要勾选区域设置、MangoHud（需要查看帧数功耗信息再打开，使用超分命令后自带的监测帧数会不准确），参考自动检测结果决定是否开启 PROTON_USE_WINED3D=1
-4. 点击「应用」写入启动项，直接启动游戏即可生效；如需恢复原状，点击「还原」即可
+Note: If you are receiving build errors due to an out of date library, you should run this command inside of your repository:
 
----
+```bash
+pnpm update @decky/ui --latest
+```
 
-# 卸载
+### Backend support
 
-- 卸载超分运行文件：在插件最底部点击「删除CuNNy」（二次确认），即可彻底清理 ~/.local/bin/ 下注入的运行文件
-- 卸载插件本体：在 Decky Loader 插件管理列表中卸载 Decky-Galgame-cuNNy 即可
+If you are developing with a backend for a plugin and would like to submit it to the [decky-plugin-database](https://github.com/SteamDeckHomebrew/decky-plugin-database) you will need to have all backend code located in ``backend/src``, with backend being located in the root of your git repository.
+When building your plugin, the source code will be built and any finished binary or binaries will be output to ``backend/out`` (which is created during CI.)
+If your buildscript, makefile or any other build method does not place the binary files in the ``backend/out`` directory they will not be properly picked up during CI and your plugin will not have the required binaries included for distribution.
 
----
+Example:  
+In our makefile used to demonstrate the CI process of building and distributing a plugin backend, note that the makefile explicitly creates the `out` folder (``backend/out``) and then compiles the binary into that folder. Here's the relevant snippet.
 
-# 兼容性说明
+```make
+hello:
+	mkdir -p ./out
+	gcc -o ./out/hello ./src/main.c
+```
 
-- 预编译的 cuNNy-4x16-NVL.tar.gz 面向较新版本的 SteamOS 构建，同版本或相近版本的 SteamOS 可直接运行，无需本地编译
-- 若未来 SteamOS 大版本更新导致底层系统动态库不兼容，可参考上游源码重新编译替换 ~/.local/bin/gamescope-cunny
+The CI does create the `out` folder itself but we recommend creating it yourself if possible during your build process to ensure the build process goes smoothly.
 
----
+Note: When locally building your plugin it will be placed into a folder called 'out' this is different from the concept described above.
 
-# 开源协议与致谢
+The out folder is not sent to the final plugin, but is then put into a ``bin`` folder which is found at the root of the plugin's directory.  
+More information on the bin folder can be found below in the distribution section below.
 
-本仓库遵循 GPL-3.0 开源协议，并遵循上游项目开源协议，同时提供编译好的运行包与对应说明
+### Distribution
 
-感谢以下开源项目：
-- [Gamescope](https://github.com/ValveSoftware/gamescope)
-- [Gamescope PR #2072](https://github.com/ValveSoftware/gamescope/pull/2072)
-- [CuNNy](https://github.com/funnyplanter/CuNNy)
-- [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader)
+We recommend following the instructions found in the [decky-plugin-database](https://github.com/SteamDeckHomebrew/decky-plugin-database) on how to get your plugin up on the plugin store. This is the best way to get your plugin in front of users.
+You can also choose to do distribution via a zip file containing the needed files, if that zip file is uploaded to a URL it can then be downloaded and installed via decky-loader.
+
+Layout of a plugin zip ready for distribution:
+```
+pluginname-v1.0.0.zip (version number is optional but recommended for users sake)
+   |
+   pluginname/ <directory>
+   |  |  |
+   |  |  bin/ <directory> (optional)
+   |  |     |
+   |  |     binary (optional)
+   |  |
+   |  dist/ <directory> [required]
+   |      |
+   |      index.js [required]
+   | 
+   package.json [required]
+   plugin.json [required]
+   main.py {required if you are using the python backend of decky-loader: serverAPI}
+   README.md (optional but recommended)
+   LICENSE(.md) [required, filename should be roughly similar, suffix not needed]
+```
+
+Note regarding licenses: Including a license is required for the plugin store if your chosen license requires the license to be included alongside usage of source-code/binaries!
+
+Standard procedure for licenses is to have your chosen license at the top of the file, and to leave the original license for the plugin-template at the bottom. If this is not the case on submission to the plugin database, you will be asked to fix this discrepancy.
+
+We cannot and will not distribute your plugin on the Plugin Store if it's license requires it's inclusion but you have not included a license to be re-distributed with your plugin in the root of your git repository.
