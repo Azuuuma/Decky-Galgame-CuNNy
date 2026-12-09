@@ -48,8 +48,14 @@ interface PluginUpdateInfo {
   currentVersion: string;
   latestVersion: string;
   hasUpdate: boolean;
+  hasPluginUpdate: boolean;
   downloadUrl: string;
   assetName: string;
+  cunnyInstalled: boolean;
+  cunnyVersion: string;
+  hasCunnyUpdate: boolean;
+  cunnyDownloadUrl: string;
+  cunnyAssetName: string;
   releaseNotes: string;
   releaseUrl: string;
   error: string;
@@ -70,6 +76,7 @@ const uninstallCunny = callable<[], BasicOpResult>("uninstall_cunny");
 const getInstalledGames = callable<[], BackendInstalledApp[]>("get_installed_games");
 const getPluginVersion = callable<[], string>("get_plugin_version");
 const checkPluginUpdate = callable<[], PluginUpdateInfo>("check_plugin_update");
+const updateCunnyRuntime = callable<[download_url: string, version: string], PluginUpdateApplyResult>("update_cunny_runtime");
 const updatePlugin = callable<[download_url: string], PluginUpdateApplyResult>("update_plugin");
 const reloadPlugin = callable<[], ReloadPluginResult>("reload_plugin");
 const PLUGIN_NAME = "CuNNy-4x16-NVL";
@@ -103,6 +110,10 @@ let cachedSettings: PersistedSettings = {
   defaults: { ...FALLBACK_SETTINGS.defaults },
 };
 let routeTargetAppId: number | null = null;
+let cachedUpdateInfo: PluginUpdateInfo | null = null;
+let lastAutoCheckAt = 0;
+let lastAutoNotifiedVersion = "";
+const AUTO_CHECK_COOLDOWN_MS = 3 * 60 * 60 * 1000;
 
 // Backend bindings
 const checkCunnyEnv = callable<
@@ -110,6 +121,7 @@ const checkCunnyEnv = callable<
 { cunny_run: boolean; gamescope_bin: boolean; cunny_path: string }
 >("check_cunny_env");
 const loadSettings = callable<[], PersistedSettings>("load_settings");
+const saveSettings = callable<[settings: PersistedSettings], boolean>("save_settings");
 const saveBackup = callable<[appid: string, original_cmd: string], boolean>("save_backup");
 const getBackup = callable<[appid: string], string>("get_backup");
 const clearBackup = callable<[appid: string], boolean>("clear_backup");
@@ -170,6 +182,13 @@ const TRANSLATIONS = {
     updateAvailable: "Update available",
     updateNowBtn: "Update to",
     updatingPlugin: "Downloading & Updating...",
+    updatingCunny: "Updating cuNNy runtime...",
+    cunnyUpdatedNextPlugin: "cuNNy updated. Updating plugin...",
+    cunnyUpdateDone: "cuNNy runtime updated!",
+    cunnyUpdateFailed: "cuNNy update failed, plugin update aborted",
+    updateTagBoth: "cuNNy + Plugin",
+    updateTagCunny: "cuNNy",
+    updateTagPlugin: "Plugin",
     updateNoAsset: "No plugin .zip found in latest release",
     updateSuccessReload: "Updated! Reloading Decky...",
     updateSuccessManual: "Updated! Please reload Decky.",
@@ -227,6 +246,13 @@ const TRANSLATIONS = {
     updateAvailable: "发现新版本",
     updateNowBtn: "更新至",
     updatingPlugin: "正在下载并更新...",
+    updatingCunny: "正在更新 cuNNy 超分环境...",
+    cunnyUpdatedNextPlugin: "cuNNy 更新完成，正在更新插件...",
+    cunnyUpdateDone: "cuNNy 超分环境已更新完成",
+    cunnyUpdateFailed: "cuNNy 更新失败，已中止插件更新",
+    updateTagBoth: "cuNNy + 插件",
+    updateTagCunny: "cuNNy 超分",
+    updateTagPlugin: "插件",
     updateNoAsset: "最新 Release 中未找到插件 zip 包",
     updateSuccessReload: "更新完成，正在重载 Decky...",
     updateSuccessManual: "更新完成，请手动重载 Decky",
@@ -284,6 +310,13 @@ const TRANSLATIONS = {
     updateAvailable: "新しいバージョンがあります",
     updateNowBtn: "更新する",
     updatingPlugin: "ダウンロード・更新中...",
+    updatingCunny: "cuNNy ランタイムを更新中...",
+    cunnyUpdatedNextPlugin: "cuNNy 更新完了、プラグインを更新中...",
+    cunnyUpdateDone: "cuNNy ランタイムを更新しました",
+    cunnyUpdateFailed: "cuNNy の更新に失敗したため、プラグイン更新を中止しました",
+    updateTagBoth: "cuNNy + プラグイン",
+    updateTagCunny: "cuNNy",
+    updateTagPlugin: "プラグイン",
     updateNoAsset: "最新リリースにプラグインの zip が見つかりません",
     updateSuccessReload: "更新完了。Decky を再読み込みします...",
     updateSuccessManual: "更新完了。Decky を再読み込みしてください",
@@ -533,7 +566,7 @@ function Content({ lockedAppId }: ContentProps) {
   const [, setEnvReady] = useState<boolean | null>(null);
   const [installedApps, setInstalledApps] = useState<SimpleApp[]>([]);
   const [selectedAppId, setSelectedAppId] = useState<number | null>(
-    lockedAppId ?? null
+    lockedAppId ?? cachedSettings.selectedAppId
   );
   const [currentCmd, setCurrentCmd] = useState<string>("");
 
@@ -550,7 +583,7 @@ function Content({ lockedAppId }: ContentProps) {
   const [pluginVersion, setPluginVersion] = useState<string>("");
   const [checkingUpdate, setCheckingUpdate] = useState<boolean>(false);
   const [updatingPlugin, setUpdatingPlugin] = useState<boolean>(false);
-  const [updateInfo, setUpdateInfo] = useState<PluginUpdateInfo | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<PluginUpdateInfo | null>(cachedUpdateInfo);
   const [updateMsg, setUpdateMsg] = useState<string>("");
 
   const refreshCunnyEnv = () => {
@@ -674,6 +707,44 @@ function Content({ lockedAppId }: ContentProps) {
   defaultsRef.current = defaults;
 
   const t = TRANSLATIONS[uiLang];
+  const tRef = useRef(t);
+  tRef.current = t;
+
+  // Silently check for updates only when the user opens the plugin UI
+  useEffect(() => {
+    if (Date.now() - lastAutoCheckAt < AUTO_CHECK_COOLDOWN_MS) return;
+    let cancelled = false;
+    lastAutoCheckAt = Date.now();
+    checkPluginUpdate()
+      .then((res) => {
+        if (cancelled) return;
+        if (res?.currentVersion) setPluginVersion(res.currentVersion);
+        if (res?.ok && res.hasUpdate) {
+          cachedUpdateInfo = res;
+          setUpdateInfo(res);
+          const curT = tRef.current;
+          const targetLabel =
+            res.hasCunnyUpdate && res.hasPluginUpdate
+              ? curT.updateTagBoth
+              : res.hasCunnyUpdate
+              ? curT.updateTagCunny
+              : curT.updateTagPlugin;
+          const msg = `${curT.updateAvailable}: v${res.latestVersion} (${targetLabel})`;
+          setUpdateMsg(msg);
+          if (lastAutoNotifiedVersion !== res.latestVersion) {
+            lastAutoNotifiedVersion = res.latestVersion;
+            notify({ title: curT.pluginUpdateTitle, body: msg });
+          }
+        } else if (res?.ok && !res.hasUpdate) {
+          cachedUpdateInfo = null;
+          cachedUpdateInfo = null; setUpdateInfo(null);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Sync Steam UI language
   useEffect(() => {
@@ -696,8 +767,10 @@ function Content({ lockedAppId }: ContentProps) {
     loadSettings()
     .then((saved) => {
       if (!saved) return;
+      const savedAppId =
+        typeof saved.selectedAppId === "number" ? saved.selectedAppId : null;
       const merged: PersistedSettings = {
-        selectedAppId: null,
+        selectedAppId: savedAppId,
         defaults: {
           ...FALLBACK_SETTINGS.defaults,
           ...(saved.defaults || {}),
@@ -709,13 +782,26 @@ function Content({ lockedAppId }: ContentProps) {
       setLang(merged.defaults.lang);
       setUseMangoHud(merged.defaults.useMangoHud);
       setUseWineD3D(merged.defaults.useWineD3D);
-      if (!lockedAppId && merged.selectedAppId != null) {
+      if (lockedAppId == null && merged.selectedAppId != null) {
         setSelectedAppId(merged.selectedAppId);
       }
     })
     .catch(() => {})
     .finally(() => setSettingsLoaded(true));
   }, [lockedAppId]);
+
+  const persistSelectedApp = useCallback(
+    (appid: number) => {
+      if (lockedAppId != null) return;
+      const next: PersistedSettings = {
+        selectedAppId: appid,
+        defaults: { ...defaultsRef.current },
+      };
+      cachedSettings = next;
+      saveSettings(next).catch(() => {});
+    },
+    [lockedAppId]
+  );
 
   const refreshInstalledApps = useCallback(async () => {
     if (lockedAppId != null) return;
@@ -724,7 +810,11 @@ function Content({ lockedAppId }: ContentProps) {
     if (storeApps.length > 0) {
       setInstalledApps(storeApps);
       setSelectedAppId((prev) => {
-        if (prev != null && storeApps.some((a) => a.appid === prev)) return prev;
+        const preferred = prev ?? cachedSettings.selectedAppId;
+        if (preferred != null && storeApps.some((a) => a.appid === preferred)) {
+          return preferred;
+        }
+        if (preferred != null) return preferred;
         return storeApps[0]?.appid ?? null;
       });
     }
@@ -733,12 +823,23 @@ function Content({ lockedAppId }: ContentProps) {
       const merged = mergeWithBackendApps(storeApps, Array.isArray(backendApps) ? backendApps : []);
       setInstalledApps(merged);
       setSelectedAppId((prev) => {
-        if (prev != null && merged.some((a) => a.appid === prev)) return prev;
+        const preferred = prev ?? cachedSettings.selectedAppId;
+        if (preferred != null && merged.some((a) => a.appid === preferred)) {
+          return preferred;
+        }
         return merged[0]?.appid ?? null;
       });
     } catch {
       if (storeApps.length === 0) {
         setInstalledApps([]);
+      } else {
+        setSelectedAppId((prev) => {
+          const preferred = prev ?? cachedSettings.selectedAppId;
+          if (preferred != null && storeApps.some((a) => a.appid === preferred)) {
+            return preferred;
+          }
+          return storeApps[0]?.appid ?? null;
+        });
       }
     } finally {
       setRefreshingGames(false);
@@ -747,7 +848,7 @@ function Content({ lockedAppId }: ContentProps) {
 
   // Load all installed games for QAM mode and listen for Steam app changes
   useEffect(() => {
-    if (lockedAppId != null) return;
+    if (lockedAppId != null || !settingsLoaded) return;
     refreshInstalledApps();
 
     const SteamClient = (window as any).SteamClient;
@@ -780,9 +881,17 @@ function Content({ lockedAppId }: ContentProps) {
       const res = await checkPluginUpdate();
       if (res?.currentVersion) setPluginVersion(res.currentVersion);
       if (res?.ok) {
+        lastAutoCheckAt = Date.now();
+        cachedUpdateInfo = res.hasUpdate ? res : null;
         setUpdateInfo(res);
         if (res.hasUpdate) {
-          const msg = `${t.updateAvailable}: v${res.latestVersion}`;
+          const targetLabel =
+            res.hasCunnyUpdate && res.hasPluginUpdate
+              ? t.updateTagBoth
+              : res.hasCunnyUpdate
+              ? t.updateTagCunny
+              : t.updateTagPlugin;
+          const msg = `${t.updateAvailable}: v${res.latestVersion} (${targetLabel})`;
           setUpdateMsg(msg);
           notify({ title: t.pluginUpdateTitle, body: msg });
         } else {
@@ -806,26 +915,61 @@ function Content({ lockedAppId }: ContentProps) {
 
   const handleUpdatePlugin = async () => {
     if (updatingPlugin || !updateInfo?.hasUpdate) return;
-    if (!updateInfo.downloadUrl) {
+    const needCunny = Boolean(updateInfo.hasCunnyUpdate);
+    const needPlugin = Boolean(updateInfo.hasPluginUpdate);
+
+    if (needCunny && !updateInfo.cunnyDownloadUrl) {
+      setUpdateMsg(t.cunnyUpdateFailed);
+      notify({ title: t.updateFailed, body: t.cunnyUpdateFailed });
+      return;
+    }
+    if (needPlugin && !updateInfo.downloadUrl) {
       setUpdateMsg(t.updateNoAsset);
       notify({ title: t.updateFailed, body: t.updateNoAsset });
       return;
     }
+
     setUpdatingPlugin(true);
-    setUpdateMsg(t.updatingPlugin);
     try {
-      const res = await updatePlugin(updateInfo.downloadUrl);
-      if (res?.ok) {
-        if (res.version) setPluginVersion(res.version);
-        const rel = await reloadPlugin().catch(() => ({ ok: false, restarting: false, error: "" }));
-        const msg = rel?.restarting ? t.updateSuccessReload : t.updateSuccessManual;
+      // Step 1: Update cuNNy runtime first; abort plugin update if this fails
+      if (needCunny) {
+        setUpdateMsg(t.updatingCunny);
+        const cunnyRes = await updateCunnyRuntime(
+          updateInfo.cunnyDownloadUrl,
+          updateInfo.latestVersion
+        );
+        if (!cunnyRes?.ok) {
+          const errDetail = cunnyRes?.error || "Unknown error";
+          const errMsg = `${t.cunnyUpdateFailed}: ${errDetail}`;
+          setUpdateMsg(errMsg);
+          notify({ title: t.updateFailed, body: errMsg });
+          return;
+        }
+        setCunnyInstalled(true);
+        setConfirmUninstall(false);
+      }
+
+      // Step 2: Update Decky plugin only after cuNNy succeeded or had no update
+      if (needPlugin) {
+        setUpdateMsg(needCunny ? t.cunnyUpdatedNextPlugin : t.updatingPlugin);
+        const res = await updatePlugin(updateInfo.downloadUrl);
+        if (res?.ok) {
+          if (res.version) setPluginVersion(res.version);
+          const rel = await reloadPlugin().catch(() => ({ ok: false, restarting: false, error: "" }));
+          const msg = rel?.restarting ? t.updateSuccessReload : t.updateSuccessManual;
+          setUpdateMsg(msg);
+          cachedUpdateInfo = null; setUpdateInfo(null);
+          notify({ title: t.pluginUpdateTitle, body: msg });
+        } else {
+          const errMsg = `${t.updateFailed}: ${res?.error || "Unknown error"}`;
+          setUpdateMsg(errMsg);
+          notify({ title: t.updateFailed, body: res?.error || "" });
+        }
+      } else if (needCunny) {
+        const msg = `${t.cunnyUpdateDone} (v${updateInfo.latestVersion})`;
         setUpdateMsg(msg);
-        setUpdateInfo(null);
+        cachedUpdateInfo = null; setUpdateInfo(null);
         notify({ title: t.pluginUpdateTitle, body: msg });
-      } else {
-        const errMsg = `${t.updateFailed}: ${res?.error || "Unknown error"}`;
-        setUpdateMsg(errMsg);
-        notify({ title: t.updateFailed, body: res?.error || "" });
       }
     } catch (e) {
       const errMsg = `${t.updateFailed}: ${String(e)}`;
@@ -899,6 +1043,7 @@ function Content({ lockedAppId }: ContentProps) {
       notify({ title: t.toastFailed, body: t.toastNoApi });
       return;
     }
+    persistSelectedApp(selectedAppId);
     await saveBackup(String(selectedAppId), currentCmd);
     SteamClient.Apps.SetAppLaunchOptions(selectedAppId, generatedCmd);
     setCurrentCmd(generatedCmd);
@@ -908,6 +1053,7 @@ function Content({ lockedAppId }: ContentProps) {
   const handleRestore = async () => {
     if (selectedAppId == null) return;
     const SteamClient = (window as any).SteamClient;
+    persistSelectedApp(selectedAppId);
     const backup = await getBackup(String(selectedAppId));
     SteamClient?.Apps?.SetAppLaunchOptions?.(selectedAppId, backup);
     await clearBackup(String(selectedAppId));
@@ -942,6 +1088,7 @@ function Content({ lockedAppId }: ContentProps) {
                                           selected: app.appid === selectedAppId,
                                           onPick: () => {
                                             setSelectedAppId(app.appid);
+                                            persistSelectedApp(app.appid);
                                             setActivePicker(null);
                                           },
       }));
@@ -1045,7 +1192,7 @@ function Content({ lockedAppId }: ContentProps) {
       }
       onCancelActionDescription={activePicker !== null ? t.back : undefined}
     >
-      <style>{".cunny-all-bold, .cunny-all-bold * { font-weight: 700 !important; } .cunny-all-bold [class*='PanelSectionRow'] { margin-top: 0 !important; margin-bottom: 0 !important; padding-top: 0 !important; padding-bottom: 0 !important; } .cunny-all-bold [class*='_Field_'] { padding-top: 10px !important; padding-bottom: 10px !important; margin-top: 0 !important; margin-bottom: 0 !important; } .cunny-all-bold .cunny-custom-res-row { padding: 10px 0 !important; margin: 0 !important; border-bottom: 1px solid rgba(255, 255, 255, 0.15) !important; box-sizing: border-box !important; } .cunny-all-bold .cunny-custom-res-row [class*='_Field_'] { padding-top: 0 !important; padding-bottom: 0 !important; margin: 0 !important; } .cunny-all-bold .cunny-custom-res-row input { margin: 0 !important; } .cunny-all-bold .cunny-preview-box { width: 100% !important; padding: 10px 0 !important; margin: 0 !important; border-bottom: 1px solid rgba(255, 255, 255, 0.15) !important; box-sizing: border-box !important; } .cunny-all-bold .cunny-preview-box > div { padding: 0 !important; margin-top: 0 !important; } .cunny-all-bold .cunny-preview-box > div:last-child { margin-bottom: 0 !important; }"}</style>
+      <style>{".cunny-all-bold, .cunny-all-bold * { font-weight: 700 !important; } .cunny-all-bold [class*='PanelSectionRow'] { margin-top: 0 !important; margin-bottom: 0 !important; padding-top: 0 !important; padding-bottom: 0 !important; } .cunny-all-bold [class*='_Field_'] { padding-top: 10px !important; padding-bottom: 10px !important; margin-top: 0 !important; margin-bottom: 0 !important; } .cunny-all-bold .cunny-custom-res-row { padding: 10px 0 !important; margin: 0 !important; border-bottom: 1px solid rgba(255, 255, 255, 0.15) !important; box-sizing: border-box !important; } .cunny-all-bold .cunny-custom-res-row [class*='_Field_'] { padding-top: 0 !important; padding-bottom: 0 !important; margin: 0 !important; } .cunny-all-bold .cunny-custom-res-row input { margin: 0 !important; } .cunny-all-bold .cunny-preview-box { width: 100% !important; padding: 10px 0 !important; margin: 0 !important; border-bottom: 1px solid rgba(255, 255, 255, 0.15) !important; box-sizing: border-box !important; } .cunny-all-bold .cunny-preview-box > div { padding: 0 !important; margin-top: 0 !important; } .cunny-all-bold .cunny-preview-box > div:last-child { margin-bottom: 0 !important; } .cunny-all-bold .cunny-update-box { width: 100% !important; padding: 10px 0 !important; margin: 0 !important; border-top: 1px solid rgba(255, 255, 255, 0.15) !important; box-sizing: border-box !important; } .cunny-all-bold .cunny-update-box > div { padding: 0 !important; margin-top: 0 !important; } .cunny-all-bold .cunny-update-box > div:last-child { margin-bottom: 0 !important; }"}</style>
       {pickerView ? (<div key="cunny-picker-view">{pickerView}</div>) : (<div key="cunny-main-view">
           {pendingArchive && (
           <PanelSection>
@@ -1241,12 +1388,12 @@ function Content({ lockedAppId }: ContentProps) {
             </ButtonItem>
           </PanelSectionRow>
         )}
-      </PanelSection>
-
-      <PanelSection title={t.pluginUpdateTitle}>
         <PanelSectionRow>
-          <div style={{ fontSize: "12px", opacity: 0.85, padding: "4px 0" }}>
-            {t.pluginVersion}: {pluginVersion ? `v${pluginVersion}` : "..."}
+          <div className="cunny-update-box">
+            <div style={{ fontSize: "16px", marginBottom: "8px" }}>{t.pluginUpdateTitle}</div>
+            <div style={{ fontSize: "12px", opacity: 0.85 }}>
+              {t.pluginVersion}: {pluginVersion ? `v${pluginVersion}` : "..."}
+            </div>
           </div>
         </PanelSectionRow>
         <PanelSectionRow>

@@ -426,7 +426,11 @@ def _fetch_latest_release_via_web() -> dict:
     tag = urllib.parse.unquote(m.group(1))
     assets_url = f"https://github.com/{GITHUB_REPO}/releases/expanded_assets/{urllib.parse.quote(tag)}"
     html = _http_get_text(assets_url)
-    pattern = re.compile(rf'href="(/{re.escape(GITHUB_REPO)}/releases/download/[^"]+\.zip)"', re.IGNORECASE)
+    ext_pat = "|".join(re.escape(ext) for ext in ARCHIVE_EXTS)
+    pattern = re.compile(
+        rf'href="(/{re.escape(GITHUB_REPO)}/releases/download/[^"]+(?:{ext_pat}))"',
+        re.IGNORECASE,
+    )
     assets = []
     seen = set()
     for match in pattern.finditer(html):
@@ -812,16 +816,11 @@ class Plugin:
             "cunny_path": cunny_run,
         }
 
-    async def install_cunny(self) -> dict:
-        archive_path = _find_download_archive()
-        if not archive_path:
-            return {
-                "ok": False,
-                "archivePath": "",
-                "archiveName": "",
-                "error": "No cuNNy-4x16-NVL archive found in ~/Downloads",
-            }
+    def _get_installed_cunny_version(self) -> str:
+        manifest = self._read_json(MANIFEST_FILE, {})
+        return str(manifest.get("version", "")).strip().lstrip("vV")
 
+    async def _install_cunny_archive(self, archive_path: str, version: str = "") -> dict:
         uid, gid = _get_user_ids()
         staging = os.path.join(decky.DECKY_USER_HOME, ".cache", "galgame-cunny-staging")
         recorded_files = set()
@@ -934,21 +933,24 @@ class Plugin:
                     "error": "Extracted archive missing cunny-run or gamescope-cunny",
                 }
 
+            manifest_version = version.strip().lstrip("vV") if version else _get_local_plugin_version()
             self._write_json(
                 MANIFEST_FILE,
                 {
                     "files": sorted(recorded_files),
                     "dirs": sorted(recorded_dirs),
+                    "version": manifest_version,
                 },
             )
             return {
                 "ok": True,
                 "archivePath": archive_path,
                 "archiveName": os.path.basename(archive_path),
+                "version": manifest_version,
                 "error": "",
             }
         except Exception as e:
-            decky.logger.error(f"install_cunny failed: {e}")
+            decky.logger.error(f"_install_cunny_archive failed: {e}")
             return {
                 "ok": False,
                 "archivePath": archive_path,
@@ -958,6 +960,17 @@ class Plugin:
         finally:
             if os.path.exists(staging):
                 shutil.rmtree(staging, ignore_errors=True)
+
+    async def install_cunny(self) -> dict:
+        archive_path = _find_download_archive()
+        if not archive_path:
+            return {
+                "ok": False,
+                "archivePath": "",
+                "archiveName": "",
+                "error": "No cuNNy-4x16-NVL archive found in ~/Downloads",
+            }
+        return await self._install_cunny_archive(archive_path, version=_get_local_plugin_version())
 
     async def delete_archive(self, archive_path: str) -> dict:
         try:
@@ -1028,6 +1041,9 @@ class Plugin:
 
     async def check_plugin_update(self) -> dict:
         current = _get_local_plugin_version()
+        env_status = await self.check_cunny_env()
+        cunny_installed = bool(env_status["cunny_run"] and env_status["gamescope_bin"])
+        cunny_version = self._get_installed_cunny_version() if cunny_installed else ""
         try:
             try:
                 release = _fetch_latest_release_via_web()
@@ -1036,29 +1052,68 @@ class Plugin:
             tag = str(release.get("tag_name", "")).strip()
             latest = tag.lstrip("vV") or tag
             assets = release.get("assets") or []
-            chosen = None
+
+            chosen_plugin = None
             for asset in assets:
                 name = str(asset.get("name", ""))
                 low = name.lower()
-                if low.endswith(".zip") and ("decky" in low or "cunny" in low):
-                    chosen = asset
+                if low.endswith(".zip") and "decky" in low:
+                    chosen_plugin = asset
                     break
-            if not chosen:
+            if not chosen_plugin:
+                for asset in assets:
+                    name = str(asset.get("name", ""))
+                    low = name.lower()
+                    if low.endswith(".zip") and "4x16" not in low:
+                        chosen_plugin = asset
+                        break
+            if not chosen_plugin:
                 for asset in assets:
                     name = str(asset.get("name", ""))
                     if name.lower().endswith(".zip"):
-                        chosen = asset
+                        chosen_plugin = asset
                         break
-            download_url = str(chosen.get("browser_download_url", "")) if chosen else ""
-            asset_name = str(chosen.get("name", "")) if chosen else ""
-            has_update = bool(latest and _is_newer_version(latest, current))
+
+            tar_exts = (".tar.gz", ".tgz", ".tar.xz", ".tar.zst", ".tar.bz2", ".tar")
+            chosen_cunny = None
+            for asset in assets:
+                name = str(asset.get("name", ""))
+                low = name.lower()
+                if low.endswith(tar_exts) and ("cunny" in low or "4x16" in low):
+                    chosen_cunny = asset
+                    break
+            if not chosen_cunny:
+                for asset in assets:
+                    name = str(asset.get("name", ""))
+                    if name.lower().endswith(tar_exts):
+                        chosen_cunny = asset
+                        break
+
+            download_url = str(chosen_plugin.get("browser_download_url", "")) if chosen_plugin else ""
+            asset_name = str(chosen_plugin.get("name", "")) if chosen_plugin else ""
+            cunny_download_url = str(chosen_cunny.get("browser_download_url", "")) if chosen_cunny else ""
+            cunny_asset_name = str(chosen_cunny.get("name", "")) if chosen_cunny else ""
+
+            has_plugin_update = bool(latest and _is_newer_version(latest, current))
+            has_cunny_update = bool(
+                cunny_download_url
+                and latest
+                and (not cunny_installed or _is_newer_version(latest, cunny_version or current))
+            )
+            has_update = has_plugin_update or has_cunny_update
             return {
                 "ok": True,
                 "currentVersion": current,
                 "latestVersion": latest,
                 "hasUpdate": has_update,
+                "hasPluginUpdate": has_plugin_update,
                 "downloadUrl": download_url,
                 "assetName": asset_name,
+                "cunnyInstalled": cunny_installed,
+                "cunnyVersion": cunny_version,
+                "hasCunnyUpdate": has_cunny_update,
+                "cunnyDownloadUrl": cunny_download_url,
+                "cunnyAssetName": cunny_asset_name,
                 "releaseNotes": str(release.get("body", "")).strip(),
                 "releaseUrl": str(release.get("html_url", "")),
                 "error": "",
@@ -1070,12 +1125,47 @@ class Plugin:
                 "currentVersion": current,
                 "latestVersion": "",
                 "hasUpdate": False,
+                "hasPluginUpdate": False,
                 "downloadUrl": "",
                 "assetName": "",
+                "cunnyInstalled": cunny_installed,
+                "cunnyVersion": cunny_version,
+                "hasCunnyUpdate": False,
+                "cunnyDownloadUrl": "",
+                "cunnyAssetName": "",
                 "releaseNotes": "",
                 "releaseUrl": "",
                 "error": str(e),
             }
+
+    async def update_cunny_runtime(self, download_url: str, version: str = "") -> dict:
+        if not download_url or not download_url.startswith(ALLOWED_UPDATE_URL_PREFIXES):
+            return {"ok": False, "version": "", "error": "Invalid cuNNy update URL"}
+
+        staging = os.path.join(decky.DECKY_USER_HOME, ".cache", "galgame-cunny-runtime-update")
+        url_name = urllib.parse.unquote(urllib.parse.urlparse(download_url).path.rsplit("/", 1)[-1])
+        if not url_name.lower().endswith(ARCHIVE_EXTS):
+            url_name = "cuNNy-4x16-NVL.tar.gz"
+        archive_path = os.path.join(staging, url_name)
+
+        try:
+            if os.path.exists(staging):
+                shutil.rmtree(staging)
+            os.makedirs(staging, exist_ok=True)
+
+            _http_download_file(download_url, archive_path)
+            res = await self._install_cunny_archive(archive_path, version=version)
+            if res.get("ok"):
+                installed_ver = res.get("version", version.strip().lstrip("vV"))
+                decky.logger.info(f"CuNNy runtime updated to version {installed_ver}")
+                return {"ok": True, "version": installed_ver, "error": ""}
+            return {"ok": False, "version": "", "error": res.get("error", "Failed to install cuNNy runtime")}
+        except Exception as e:
+            decky.logger.error(f"update_cunny_runtime failed: {e}")
+            return {"ok": False, "version": "", "error": str(e)}
+        finally:
+            if os.path.exists(staging):
+                shutil.rmtree(staging, ignore_errors=True)
 
     async def update_plugin(self, download_url: str) -> dict:
         if not download_url or not download_url.startswith(ALLOWED_UPDATE_URL_PREFIXES):
