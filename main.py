@@ -3,7 +3,10 @@ import json
 import os
 import re
 import shutil
+import ssl
 import subprocess
+import urllib.parse
+import urllib.request
 import zipfile
 import zlib
 import decky
@@ -11,6 +14,24 @@ import decky
 BACKUP_FILE = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "launch_backups.json")
 SETTINGS_FILE = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "settings.json")
 MANIFEST_FILE = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "installed_manifest.json")
+
+GITHUB_REPO = "Azuuuma/Decky-Galgame-cuNNy"
+GITHUB_LATEST_RELEASE_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+ALLOWED_UPDATE_URL_PREFIXES = (
+    f"https://github.com/{GITHUB_REPO}/",
+    "https://objects.githubusercontent.com/",
+    "https://release-assets.githubusercontent.com/",
+)
+
+IGNORED_STEAM_APPIDS = {
+    "228980",  # Steamworks Common Redistributables
+}
+IGNORED_NAME_PREFIXES = (
+    "proton ",
+    "proton-",
+    "steam linux runtime",
+    "steamworks common redistributables",
+)
 
 DEFAULT_SETTINGS = {
     "selectedColId": "__non_steam__",
@@ -188,19 +209,320 @@ def _get_steam_root() -> str:
     return os.path.join(decky.DECKY_USER_HOME, ".local", "share", "Steam")
 
 
-def _find_game_location(appid: str):
+def _get_steam_library_folders() -> list:
     steam_root = _get_steam_root()
-    libs = [steam_root]
+    libs = []
+    seen_real = set()
+
+    def add_lib(p: str):
+        if not p or not os.path.isdir(p):
+            return
+        rp = os.path.realpath(p)
+        if rp not in seen_real:
+            seen_real.add(rp)
+            libs.append(p)
+
+    add_lib(steam_root)
     vdf_path = os.path.join(steam_root, "steamapps", "libraryfolders.vdf")
     if os.path.isfile(vdf_path):
         try:
-            text = open(vdf_path, "r", encoding="utf-8", errors="ignore").read()
+            with open(vdf_path, "r", encoding="utf-8", errors="ignore") as f:
+                text = f.read()
             for m in re.finditer(r'"path"\s+"([^"]+)"', text):
                 p = m.group(1).replace("\\\\", "\\")
-                if p not in libs and os.path.isdir(p):
-                    libs.append(p)
+                add_lib(p)
         except Exception:
             pass
+
+    # Also check common SteamOS removable media mount points (SD cards / USB drives)
+    for pattern in ("/run/media/mmcblk*", "/run/media/deck/*", "/run/media/*"):
+        for cand in glob.glob(pattern):
+            if os.path.isdir(os.path.join(cand, "steamapps")):
+                add_lib(cand)
+            elif os.path.isdir(os.path.join(cand, "SteamLibrary", "steamapps")):
+                add_lib(os.path.join(cand, "SteamLibrary"))
+
+    return libs
+
+
+def _scan_installed_games() -> list:
+    steam_root = _get_steam_root()
+    libs = _get_steam_library_folders()
+    apps = {}
+
+    for lib in libs:
+        steamapps_dir = os.path.join(lib, "steamapps")
+        if not os.path.isdir(steamapps_dir):
+            continue
+        for acf in glob.glob(os.path.join(steamapps_dir, "appmanifest_*.acf")):
+            try:
+                with open(acf, "r", encoding="utf-8", errors="ignore") as f:
+                    text = f.read()
+                m_id = re.search(r'"appid"\s+"(\d+)"', text)
+                m_name = re.search(r'"name"\s+"([^"]+)"', text)
+                if not m_id or not m_name:
+                    continue
+                appid_str = m_id.group(1)
+                if appid_str in IGNORED_STEAM_APPIDS:
+                    continue
+                name = m_name.group(1).strip()
+                low_name = name.lower()
+                if any(low_name.startswith(pref) for pref in IGNORED_NAME_PREFIXES):
+                    continue
+
+                m_flags = re.search(r'"StateFlags"\s+"(\d+)"', text)
+                if m_flags:
+                    flags = int(m_flags.group(1))
+                    # Bit 4 = StateFullyInstalled
+                    if (flags & 4) == 0:
+                        continue
+                else:
+                    m_dir = re.search(r'"installdir"\s+"([^"]+)"', text)
+                    if not m_dir or not os.path.isdir(os.path.join(steamapps_dir, "common", m_dir.group(1))):
+                        continue
+
+                appid_int = int(appid_str)
+                if appid_int not in apps:
+                    apps[appid_int] = {
+                        "appid": appid_int,
+                        "display_name": name,
+                        "source": "steam",
+                    }
+            except Exception:
+                continue
+
+    sc_pattern = os.path.join(steam_root, "userdata", "*", "config", "shortcuts.vdf")
+    for sc_path in glob.glob(sc_pattern):
+        try:
+            with open(sc_path, "rb") as f:
+                raw = f.read()
+            parsed = _parse_binary_vdf(raw)
+            shortcuts = parsed.get("shortcuts") or parsed.get("Shortcuts") or {}
+            if not isinstance(shortcuts, dict):
+                continue
+            for entry in shortcuts.values():
+                if not isinstance(entry, dict):
+                    continue
+                low = {k.lower(): v for k, v in entry.items()}
+                exe_raw = str(low.get("exe", ""))
+                app_name = str(low.get("appname", "")).strip()
+                if not app_name:
+                    continue
+                sc_id = low.get("appid")
+                if isinstance(sc_id, int):
+                    appid_int = sc_id & 0xFFFFFFFF
+                else:
+                    appid_int = (zlib.crc32((exe_raw + app_name).encode("utf-8")) & 0xFFFFFFFF) | 0x80000000
+                if appid_int not in apps:
+                    apps[appid_int] = {
+                        "appid": appid_int,
+                        "display_name": app_name,
+                        "source": "shortcut",
+                    }
+        except Exception:
+            continue
+
+    return sorted(apps.values(), key=lambda x: x["display_name"].lower())
+
+
+def _get_local_plugin_version() -> str:
+    pkg_path = os.path.join(decky.DECKY_PLUGIN_DIR, "package.json")
+    if os.path.isfile(pkg_path):
+        try:
+            with open(pkg_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            ver = str(data.get("version", "")).strip()
+            if ver:
+                return ver
+        except Exception:
+            pass
+    return str(getattr(decky, "DECKY_PLUGIN_VERSION", "0.0.1") or "0.0.1").strip()
+
+
+def _parse_version_tuple(version: str) -> tuple:
+    clean = version.strip().lstrip("vV")
+    core = clean.split("-", 1)[0]
+    parts = []
+    for seg in core.split("."):
+        m = re.match(r"^(\d+)", seg)
+        parts.append(int(m.group(1)) if m else 0)
+    return tuple(parts) if parts else (0,)
+
+
+def _is_newer_version(latest: str, current: str) -> bool:
+    t_latest = _parse_version_tuple(latest)
+    t_current = _parse_version_tuple(current)
+    max_len = max(len(t_latest), len(t_current))
+    t_latest += (0,) * (max_len - len(t_latest))
+    t_current += (0,) * (max_len - len(t_current))
+    return t_latest > t_current
+
+
+def _build_ssl_context():
+    ca_bundle = "/etc/ssl/certs/ca-certificates.crt"
+    if os.path.isfile(ca_bundle):
+        return ssl.create_default_context(cafile=ca_bundle)
+    return ssl.create_default_context()
+
+
+def _http_get_text(url: str) -> str:
+    if shutil.which("curl"):
+        res = subprocess.run(
+            [
+                "curl",
+                "-fsSL",
+                "--connect-timeout",
+                "15",
+                "--max-time",
+                "30",
+                "-H",
+                "User-Agent: Decky-Galgame-cuNNy",
+                url,
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return res.stdout
+    req = urllib.request.Request(url, headers={"User-Agent": "Decky-Galgame-cuNNy"})
+    with urllib.request.urlopen(req, timeout=30, context=_build_ssl_context()) as resp:
+        return resp.read().decode("utf-8", errors="ignore")
+
+
+def _http_resolve_final_url(url: str) -> str:
+    if shutil.which("curl"):
+        res = subprocess.run(
+            [
+                "curl",
+                "-fsSL",
+                "-o",
+                "/dev/null",
+                "-w",
+                "%{url_effective}",
+                "--connect-timeout",
+                "15",
+                "--max-time",
+                "30",
+                "-H",
+                "User-Agent: Decky-Galgame-cuNNy",
+                url,
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return res.stdout.strip()
+    req = urllib.request.Request(url, headers={"User-Agent": "Decky-Galgame-cuNNy"})
+    with urllib.request.urlopen(req, timeout=30, context=_build_ssl_context()) as resp:
+        return resp.geturl()
+
+
+def _fetch_latest_release_via_web() -> dict:
+    latest_url = f"https://github.com/{GITHUB_REPO}/releases/latest"
+    final_url = _http_resolve_final_url(latest_url)
+    m = re.search(r"/releases/tag/([^/?#]+)", final_url)
+    if not m:
+        raise RuntimeError(f"No latest release tag found at {final_url}")
+    tag = urllib.parse.unquote(m.group(1))
+    assets_url = f"https://github.com/{GITHUB_REPO}/releases/expanded_assets/{urllib.parse.quote(tag)}"
+    html = _http_get_text(assets_url)
+    pattern = re.compile(rf'href="(/{re.escape(GITHUB_REPO)}/releases/download/[^"]+\.zip)"', re.IGNORECASE)
+    assets = []
+    seen = set()
+    for match in pattern.finditer(html):
+        rel = match.group(1)
+        if rel in seen:
+            continue
+        seen.add(rel)
+        name = urllib.parse.unquote(rel.rsplit("/", 1)[-1])
+        assets.append({
+            "name": name,
+            "browser_download_url": f"https://github.com{rel}",
+        })
+    return {
+        "tag_name": tag,
+        "assets": assets,
+        "body": "",
+        "html_url": final_url,
+    }
+
+
+def _http_get_json(url: str) -> dict:
+    if shutil.which("curl"):
+        res = subprocess.run(
+            [
+                "curl",
+                "-fsSL",
+                "--connect-timeout",
+                "15",
+                "--max-time",
+                "30",
+                "-H",
+                "Accept: application/vnd.github+json",
+                "-H",
+                "User-Agent: Decky-Galgame-cuNNy",
+                url,
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return json.loads(res.stdout)
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "Decky-Galgame-cuNNy",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=30, context=_build_ssl_context()) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _http_download_file(url: str, dest_path: str):
+    if shutil.which("curl"):
+        subprocess.run(
+            [
+                "curl",
+                "-fsSL",
+                "--connect-timeout",
+                "15",
+                "--max-time",
+                "120",
+                "-H",
+                "User-Agent: Decky-Galgame-cuNNy",
+                "-o",
+                dest_path,
+                url,
+            ],
+            check=True,
+        )
+        return
+    req = urllib.request.Request(url, headers={"User-Agent": "Decky-Galgame-cuNNy"})
+    with urllib.request.urlopen(req, timeout=120, context=_build_ssl_context()) as resp:
+        with open(dest_path, "wb") as f:
+            shutil.copyfileobj(resp, f)
+
+
+def _find_plugin_root(staging_dir: str) -> str:
+    candidates = [staging_dir, _unwrap_single_dir(staging_dir)]
+    for cand in candidates:
+        if os.path.isfile(os.path.join(cand, "plugin.json")) and os.path.isfile(os.path.join(cand, "main.py")):
+            return cand
+    base_depth = staging_dir.rstrip(os.sep).count(os.sep)
+    for root, dirs, files in os.walk(staging_dir):
+        depth = root.rstrip(os.sep).count(os.sep) - base_depth
+        if depth > 2:
+            dirs[:] = []
+            continue
+        if "plugin.json" in files and "main.py" in files:
+            return root
+    return ""
+
+
+def _find_game_location(appid: str):
+    steam_root = _get_steam_root()
+    libs = _get_steam_library_folders()
 
     for lib in libs:
         acf = os.path.join(lib, "steamapps", f"appmanifest_{appid}.acf")
@@ -693,6 +1015,143 @@ class Plugin:
         except Exception as e:
             decky.logger.error(f"uninstall_cunny failed: {e}")
             return {"ok": False, "error": str(e)}
+
+    async def get_installed_games(self) -> list:
+        try:
+            return _scan_installed_games()
+        except Exception as e:
+            decky.logger.error(f"get_installed_games failed: {e}")
+            return []
+
+    async def get_plugin_version(self) -> str:
+        return _get_local_plugin_version()
+
+    async def check_plugin_update(self) -> dict:
+        current = _get_local_plugin_version()
+        try:
+            try:
+                release = _fetch_latest_release_via_web()
+            except Exception:
+                release = _http_get_json(GITHUB_LATEST_RELEASE_URL)
+            tag = str(release.get("tag_name", "")).strip()
+            latest = tag.lstrip("vV") or tag
+            assets = release.get("assets") or []
+            chosen = None
+            for asset in assets:
+                name = str(asset.get("name", ""))
+                low = name.lower()
+                if low.endswith(".zip") and ("decky" in low or "cunny" in low):
+                    chosen = asset
+                    break
+            if not chosen:
+                for asset in assets:
+                    name = str(asset.get("name", ""))
+                    if name.lower().endswith(".zip"):
+                        chosen = asset
+                        break
+            download_url = str(chosen.get("browser_download_url", "")) if chosen else ""
+            asset_name = str(chosen.get("name", "")) if chosen else ""
+            has_update = bool(latest and _is_newer_version(latest, current))
+            return {
+                "ok": True,
+                "currentVersion": current,
+                "latestVersion": latest,
+                "hasUpdate": has_update,
+                "downloadUrl": download_url,
+                "assetName": asset_name,
+                "releaseNotes": str(release.get("body", "")).strip(),
+                "releaseUrl": str(release.get("html_url", "")),
+                "error": "",
+            }
+        except Exception as e:
+            decky.logger.error(f"check_plugin_update failed: {e}")
+            return {
+                "ok": False,
+                "currentVersion": current,
+                "latestVersion": "",
+                "hasUpdate": False,
+                "downloadUrl": "",
+                "assetName": "",
+                "releaseNotes": "",
+                "releaseUrl": "",
+                "error": str(e),
+            }
+
+    async def update_plugin(self, download_url: str) -> dict:
+        if not download_url or not download_url.startswith(ALLOWED_UPDATE_URL_PREFIXES):
+            return {"ok": False, "version": "", "error": "Invalid update URL"}
+
+        staging = os.path.join(decky.DECKY_USER_HOME, ".cache", "galgame-cunny-plugin-update")
+        zip_path = os.path.join(staging, "plugin_update.zip")
+        extract_dir = os.path.join(staging, "extracted")
+
+        try:
+            if os.path.exists(staging):
+                shutil.rmtree(staging)
+            os.makedirs(extract_dir, exist_ok=True)
+
+            _http_download_file(download_url, zip_path)
+            _extract_archive(zip_path, extract_dir)
+
+            src_root = _find_plugin_root(extract_dir)
+            if not src_root:
+                return {
+                    "ok": False,
+                    "version": "",
+                    "error": "Invalid plugin package: missing plugin.json or main.py",
+                }
+
+            plugin_dir = decky.DECKY_PLUGIN_DIR
+            try:
+                st = os.stat(plugin_dir)
+                dir_uid, dir_gid = st.st_uid, st.st_gid
+            except OSError:
+                dir_uid, dir_gid = 0, 0
+
+            new_dist = os.path.join(src_root, "dist")
+            old_dist = os.path.join(plugin_dir, "dist")
+            if os.path.isdir(new_dist) and os.path.isdir(old_dist):
+                shutil.rmtree(old_dist, ignore_errors=True)
+
+            for entry in os.listdir(src_root):
+                if entry in (".git", "__pycache__", ".DS_Store"):
+                    continue
+                sp = os.path.join(src_root, entry)
+                dp = os.path.join(plugin_dir, entry)
+                if os.path.isdir(sp):
+                    shutil.copytree(sp, dp, dirs_exist_ok=True, symlinks=True)
+                    _chown_tree(dp, dir_uid, dir_gid)
+                else:
+                    shutil.copy2(sp, dp)
+                    try:
+                        os.lchown(dp, dir_uid, dir_gid)
+                    except OSError:
+                        pass
+
+            new_version = _get_local_plugin_version()
+            decky.logger.info(f"Plugin updated to version {new_version}")
+            return {"ok": True, "version": new_version, "error": ""}
+        except Exception as e:
+            decky.logger.error(f"update_plugin failed: {e}")
+            return {"ok": False, "version": "", "error": str(e)}
+        finally:
+            if os.path.exists(staging):
+                shutil.rmtree(staging, ignore_errors=True)
+
+    async def reload_plugin(self) -> dict:
+        try:
+            if shutil.which("systemctl"):
+                subprocess.Popen(
+                    ["sh", "-c", "sleep 1.2 && systemctl restart plugin_loader.service"],
+                    start_new_session=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                return {"ok": True, "restarting": True, "error": ""}
+            return {"ok": True, "restarting": False, "error": ""}
+        except Exception as e:
+            decky.logger.error(f"reload_plugin failed: {e}")
+            return {"ok": False, "restarting": False, "error": str(e)}
 
     async def detect_game_engine(self, appid: str) -> dict:
         try:

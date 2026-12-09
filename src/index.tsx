@@ -1,4 +1,4 @@
-import { ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ButtonItem,
   Focusable,
@@ -14,7 +14,7 @@ import {
   staticClasses,
 } from "@decky/ui";
 import { callable, definePlugin, routerHook, toaster } from "@decky/api";
-import { FaArrowLeft, FaCheck, FaChevronDown, FaTv } from "react-icons/fa";
+import { FaArrowLeft, FaCheck, FaChevronDown, FaSync, FaTv } from "react-icons/fa";
 
 function notify(opts: { title: string; body?: string }) {
   toaster.toast({ title: opts.title, body: opts.body ?? "" });
@@ -38,9 +38,40 @@ interface BasicOpResult {
   ok: boolean;
   error: string;
 }
+interface BackendInstalledApp {
+  appid: number;
+  display_name: string;
+  source: string;
+}
+interface PluginUpdateInfo {
+  ok: boolean;
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  downloadUrl: string;
+  assetName: string;
+  releaseNotes: string;
+  releaseUrl: string;
+  error: string;
+}
+interface PluginUpdateApplyResult {
+  ok: boolean;
+  version: string;
+  error: string;
+}
+interface ReloadPluginResult {
+  ok: boolean;
+  restarting: boolean;
+  error: string;
+}
 const installCunny = callable<[], InstallCunnyResult>("install_cunny");
 const deleteArchive = callable<[archive_path: string], BasicOpResult>("delete_archive");
 const uninstallCunny = callable<[], BasicOpResult>("uninstall_cunny");
+const getInstalledGames = callable<[], BackendInstalledApp[]>("get_installed_games");
+const getPluginVersion = callable<[], string>("get_plugin_version");
+const checkPluginUpdate = callable<[], PluginUpdateInfo>("check_plugin_update");
+const updatePlugin = callable<[download_url: string], PluginUpdateApplyResult>("update_plugin");
+const reloadPlugin = callable<[], ReloadPluginResult>("reload_plugin");
 const PLUGIN_NAME = "CuNNy-4x16-NVL";
 const ROUTE_PATH = "/cunny-4x16-nvl-config";
 
@@ -129,6 +160,20 @@ const TRANSLATIONS = {
     uninstallDone: "Injected files removed",
     detectTitle: "Engine Detection",
     detectNone: "Not detected",
+    refreshGames: "Refresh Game List",
+    refreshingGames: "Refreshing...",
+    pluginUpdateTitle: "Plugin Update",
+    pluginVersion: "Version",
+    checkUpdateBtn: "Check for Updates",
+    checkingUpdate: "Checking...",
+    upToDate: "Already up to date",
+    updateAvailable: "Update available",
+    updateNowBtn: "Update to",
+    updatingPlugin: "Downloading & Updating...",
+    updateNoAsset: "No plugin .zip found in latest release",
+    updateSuccessReload: "Updated! Reloading Decky...",
+    updateSuccessManual: "Updated! Please reload Decky.",
+    updateFailed: "Update failed",
   },
   zh: {
     envWarningTitle: "环境警告",
@@ -172,6 +217,20 @@ const TRANSLATIONS = {
     uninstallDone: "已删除注入文件",
     detectTitle: "引擎检测",
     detectNone: "未检测到特征",
+    refreshGames: "刷新游戏列表",
+    refreshingGames: "正在刷新...",
+    pluginUpdateTitle: "插件更新",
+    pluginVersion: "当前版本",
+    checkUpdateBtn: "检查插件更新",
+    checkingUpdate: "正在检查更新...",
+    upToDate: "已是最新版本",
+    updateAvailable: "发现新版本",
+    updateNowBtn: "更新至",
+    updatingPlugin: "正在下载并更新...",
+    updateNoAsset: "最新 Release 中未找到插件 zip 包",
+    updateSuccessReload: "更新完成，正在重载 Decky...",
+    updateSuccessManual: "更新完成，请手动重载 Decky",
+    updateFailed: "更新失败",
   },
   ja: {
     envWarningTitle: "環境エラー",
@@ -215,6 +274,20 @@ const TRANSLATIONS = {
     uninstallDone: "導入済みファイルを削除しました",
     detectTitle: "エンジン検出",
     detectNone: "未検出",
+    refreshGames: "ゲーム一覧を更新",
+    refreshingGames: "更新中...",
+    pluginUpdateTitle: "プラグイン更新",
+    pluginVersion: "バージョン",
+    checkUpdateBtn: "アップデートを確認",
+    checkingUpdate: "確認中...",
+    upToDate: "最新バージョンです",
+    updateAvailable: "新しいバージョンがあります",
+    updateNowBtn: "更新する",
+    updatingPlugin: "ダウンロード・更新中...",
+    updateNoAsset: "最新リリースにプラグインの zip が見つかりません",
+    updateSuccessReload: "更新完了。Decky を再読み込みします...",
+    updateSuccessManual: "更新完了。Decky を再読み込みしてください",
+    updateFailed: "更新に失敗しました",
   },
 } as const;
 
@@ -286,29 +359,100 @@ interface SimpleApp {
   display_name: string;
 }
 
-// Load all installed Steam games + Non-Steam games (deduplicated)
-function loadInstalledApps(): SimpleApp[] {
-  const store = (window as any).collectionStore;
-  if (!store) return [];
+function isSupportedGameType(appType: any): boolean {
+  return appType === 1 || appType === 8 || appType === 1073741824;
+}
 
+function isAppInstalledLocally(a: any): boolean {
+  if (!a) return false;
+  if (a.app_type === 1073741824) return true;
+  if (a.installed === true || a.installed_locally === true) return true;
+  if (a.local_per_client_data?.installed === true) return true;
+  if (
+    Array.isArray(a.per_client_data) &&
+    a.per_client_data.some((c: any) => c?.installed === true)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+// Load all installed Steam games + Non-Steam games from Steam client stores
+function loadInstalledAppsFromStore(): SimpleApp[] {
+  const store = (window as any).collectionStore;
+  const appStore = (window as any).appStore;
   const appMap = new Map<number, SimpleApp>();
 
-  const installedSteam = (store.allAppsCollection?.allApps ?? []).filter(
-    (a: any) => (a.installed && (a.app_type === 1 || a.app_type === 8)) || a.app_type === 1073741824
-  );
-  for (const a of installedSteam) {
-    appMap.set(a.appid, { appid: a.appid, display_name: a.display_name });
-  }
-
-  const nonSteam = store.deckDesktopApps?.allApps ?? [];
-  for (const a of nonSteam) {
+  const addApp = (a: any) => {
+    if (!a || typeof a.appid !== "number") return;
+    const name = a.display_name || `App ${a.appid}`;
     if (!appMap.has(a.appid)) {
-      appMap.set(a.appid, { appid: a.appid, display_name: a.display_name });
+      appMap.set(a.appid, { appid: a.appid, display_name: name });
+    }
+  };
+
+  // 1. Steam's built-in "Installed Locally" collection
+  const localGames =
+    store?.localGamesCollection?.allApps ??
+    store?.GetCollection?.("local-games")?.allApps ??
+    [];
+  for (const a of localGames) {
+    if (isSupportedGameType(a?.app_type)) {
+      addApp(a);
     }
   }
 
+  // 2. allAppsCollection with expanded local installation checks
+  const allApps = store?.allAppsCollection?.allApps ?? [];
+  for (const a of allApps) {
+    if (isSupportedGameType(a?.app_type) && isAppInstalledLocally(a)) {
+      addApp(a);
+    }
+  }
+
+  // 3. appStore.m_mapApps fallback (often reflects newly downloaded games earlier than collectionStore)
+  const mapApps = appStore?.m_mapApps;
+  if (mapApps && typeof mapApps.forEach === "function") {
+    mapApps.forEach((a: any) => {
+      if (isSupportedGameType(a?.app_type) && isAppInstalledLocally(a)) {
+        addApp(a);
+      }
+    });
+  }
+
+  // 4. Non-Steam shortcuts
+  const nonSteam = store?.deckDesktopApps?.allApps ?? [];
+  for (const a of nonSteam) {
+    addApp(a);
+  }
+
   return Array.from(appMap.values()).sort((a, b) =>
-  a.display_name.localeCompare(b.display_name)
+    a.display_name.localeCompare(b.display_name)
+  );
+}
+
+function mergeWithBackendApps(
+  storeApps: SimpleApp[],
+  backendApps: BackendInstalledApp[]
+): SimpleApp[] {
+  const appStore = (window as any).appStore;
+  const appMap = new Map<number, SimpleApp>();
+  for (const a of storeApps) {
+    appMap.set(a.appid, a);
+  }
+  for (const b of backendApps) {
+    if (!b || typeof b.appid !== "number" || appMap.has(b.appid)) continue;
+    const overview = appStore?.GetAppOverviewByAppID?.(b.appid);
+    if (overview && overview.app_type != null && !isSupportedGameType(overview.app_type)) {
+      continue;
+    }
+    appMap.set(b.appid, {
+      appid: b.appid,
+      display_name: overview?.display_name || b.display_name || `App ${b.appid}`,
+    });
+  }
+  return Array.from(appMap.values()).sort((a, b) =>
+    a.display_name.localeCompare(b.display_name)
   );
 }
 
@@ -402,6 +546,12 @@ function Content({ lockedAppId }: ContentProps) {
   const [pendingArchive, setPendingArchive] = useState<{ path: string; name: string } | null>(null);
   const [confirmUninstall, setConfirmUninstall] = useState<boolean>(false);
   const [uninstalling, setUninstalling] = useState<boolean>(false);
+  const [refreshingGames, setRefreshingGames] = useState<boolean>(false);
+  const [pluginVersion, setPluginVersion] = useState<string>("");
+  const [checkingUpdate, setCheckingUpdate] = useState<boolean>(false);
+  const [updatingPlugin, setUpdatingPlugin] = useState<boolean>(false);
+  const [updateInfo, setUpdateInfo] = useState<PluginUpdateInfo | null>(null);
+  const [updateMsg, setUpdateMsg] = useState<string>("");
 
   const refreshCunnyEnv = () => {
     checkCunnyEnv()
@@ -415,6 +565,11 @@ function Content({ lockedAppId }: ContentProps) {
 
   useEffect(() => {
     refreshCunnyEnv();
+    getPluginVersion()
+      .then((v) => {
+        if (v) setPluginVersion(v);
+      })
+      .catch(() => {});
   }, []);
 
   const handleInjectCunny = async () => {
@@ -562,16 +717,124 @@ function Content({ lockedAppId }: ContentProps) {
     .finally(() => setSettingsLoaded(true));
   }, [lockedAppId]);
 
-  // Load all installed games for QAM mode
+  const refreshInstalledApps = useCallback(async () => {
+    if (lockedAppId != null) return;
+    setRefreshingGames(true);
+    const storeApps = loadInstalledAppsFromStore();
+    if (storeApps.length > 0) {
+      setInstalledApps(storeApps);
+      setSelectedAppId((prev) => {
+        if (prev != null && storeApps.some((a) => a.appid === prev)) return prev;
+        return storeApps[0]?.appid ?? null;
+      });
+    }
+    try {
+      const backendApps = await getInstalledGames();
+      const merged = mergeWithBackendApps(storeApps, Array.isArray(backendApps) ? backendApps : []);
+      setInstalledApps(merged);
+      setSelectedAppId((prev) => {
+        if (prev != null && merged.some((a) => a.appid === prev)) return prev;
+        return merged[0]?.appid ?? null;
+      });
+    } catch {
+      if (storeApps.length === 0) {
+        setInstalledApps([]);
+      }
+    } finally {
+      setRefreshingGames(false);
+    }
+  }, [lockedAppId]);
+
+  // Load all installed games for QAM mode and listen for Steam app changes
   useEffect(() => {
     if (lockedAppId != null) return;
-    const apps = loadInstalledApps();
-    setInstalledApps(apps);
-    setSelectedAppId((prev) => {
-      if (prev != null && apps.some((a) => a.appid === prev)) return prev;
-      return apps[0]?.appid ?? null;
-    });
-  }, [lockedAppId, settingsLoaded]);
+    refreshInstalledApps();
+
+    const SteamClient = (window as any).SteamClient;
+    let timer: any = null;
+    let handle: any = null;
+    try {
+      if (SteamClient?.Apps?.RegisterForAppOverviewChanges) {
+        handle = SteamClient.Apps.RegisterForAppOverviewChanges(() => {
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(() => {
+            refreshInstalledApps();
+          }, 500);
+        });
+      }
+    } catch {}
+
+    return () => {
+      if (timer) clearTimeout(timer);
+      try {
+        handle?.unregister?.();
+      } catch {}
+    };
+  }, [lockedAppId, settingsLoaded, refreshInstalledApps]);
+
+  const handleCheckUpdate = async () => {
+    if (checkingUpdate || updatingPlugin) return;
+    setCheckingUpdate(true);
+    setUpdateMsg("");
+    try {
+      const res = await checkPluginUpdate();
+      if (res?.currentVersion) setPluginVersion(res.currentVersion);
+      if (res?.ok) {
+        setUpdateInfo(res);
+        if (res.hasUpdate) {
+          const msg = `${t.updateAvailable}: v${res.latestVersion}`;
+          setUpdateMsg(msg);
+          notify({ title: t.pluginUpdateTitle, body: msg });
+        } else {
+          const msg = `${t.upToDate} (v${res.currentVersion})`;
+          setUpdateMsg(msg);
+          notify({ title: t.pluginUpdateTitle, body: msg });
+        }
+      } else {
+        const errMsg = `${t.updateFailed}: ${res?.error || "Unknown error"}`;
+        setUpdateMsg(errMsg);
+        notify({ title: t.updateFailed, body: res?.error || "" });
+      }
+    } catch (e) {
+      const errMsg = `${t.updateFailed}: ${String(e)}`;
+      setUpdateMsg(errMsg);
+      notify({ title: t.updateFailed, body: String(e) });
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleUpdatePlugin = async () => {
+    if (updatingPlugin || !updateInfo?.hasUpdate) return;
+    if (!updateInfo.downloadUrl) {
+      setUpdateMsg(t.updateNoAsset);
+      notify({ title: t.updateFailed, body: t.updateNoAsset });
+      return;
+    }
+    setUpdatingPlugin(true);
+    setUpdateMsg(t.updatingPlugin);
+    try {
+      const res = await updatePlugin(updateInfo.downloadUrl);
+      if (res?.ok) {
+        if (res.version) setPluginVersion(res.version);
+        const rel = await reloadPlugin().catch(() => ({ ok: false, restarting: false, error: "" }));
+        const msg = rel?.restarting ? t.updateSuccessReload : t.updateSuccessManual;
+        setUpdateMsg(msg);
+        setUpdateInfo(null);
+        notify({ title: t.pluginUpdateTitle, body: msg });
+      } else {
+        const errMsg = `${t.updateFailed}: ${res?.error || "Unknown error"}`;
+        setUpdateMsg(errMsg);
+        notify({ title: t.updateFailed, body: res?.error || "" });
+      }
+    } catch (e) {
+      const errMsg = `${t.updateFailed}: ${String(e)}`;
+      setUpdateMsg(errMsg);
+      notify({ title: t.updateFailed, body: String(e) });
+    } finally {
+      setUpdatingPlugin(false);
+    }
+  };
 
 
   // Sync launch options when game changes
@@ -726,6 +989,17 @@ function Content({ lockedAppId }: ContentProps) {
       </ButtonItem>
       </PanelSectionRow>
 
+      {activePicker === "game" && (
+        <PanelSectionRow>
+          <ButtonItem layout="below" disabled={refreshingGames} onClick={refreshInstalledApps}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: "8px" }}>
+              <FaSync />
+              <span>{refreshingGames ? t.refreshingGames : t.refreshGames}</span>
+            </div>
+          </ButtonItem>
+        </PanelSectionRow>
+      )}
+
       {items.map((item) => (
         <PanelSectionRow key={item.key}>
         <ButtonItem layout="below" onClick={item.onPick}>
@@ -833,8 +1107,10 @@ function Content({ lockedAppId }: ContentProps) {
               label={<span style={{ fontWeight: 700 }}>{t.game}</span>}
               options={gameOptions}
               selectedValue={selectedAppId ?? -1}
-              disabled={installedApps.length === 0}
-              onOpen={() => setActivePicker("game")}
+              onOpen={() => {
+                refreshInstalledApps();
+                setActivePicker("game");
+              }}
             />
           </PanelSectionRow>
         )}
@@ -963,6 +1239,43 @@ function Content({ lockedAppId }: ContentProps) {
             <ButtonItem layout="below" disabled={uninstalling} onClick={handleUninstallCunny}>
               {uninstalling ? t.uninstallBusy : confirmUninstall ? t.uninstallConfirm : t.uninstallBtn}
             </ButtonItem>
+          </PanelSectionRow>
+        )}
+      </PanelSection>
+
+      <PanelSection title={t.pluginUpdateTitle}>
+        <PanelSectionRow>
+          <div style={{ fontSize: "12px", opacity: 0.85, padding: "4px 0" }}>
+            {t.pluginVersion}: {pluginVersion ? `v${pluginVersion}` : "..."}
+          </div>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ButtonItem
+            layout="below"
+            disabled={checkingUpdate || updatingPlugin}
+            onClick={handleCheckUpdate}
+          >
+            {checkingUpdate ? t.checkingUpdate : t.checkUpdateBtn}
+          </ButtonItem>
+        </PanelSectionRow>
+        {updateInfo?.hasUpdate && (
+          <PanelSectionRow>
+            <ButtonItem
+              layout="below"
+              disabled={updatingPlugin}
+              onClick={handleUpdatePlugin}
+            >
+              {updatingPlugin
+                ? t.updatingPlugin
+                : `${t.updateNowBtn} v${updateInfo.latestVersion}`}
+            </ButtonItem>
+          </PanelSectionRow>
+        )}
+        {updateMsg && (
+          <PanelSectionRow>
+            <div style={{ fontSize: "12px", opacity: 0.85, paddingTop: "4px", wordBreak: "break-word" }}>
+              {updateMsg}
+            </div>
           </PanelSectionRow>
         )}
       </PanelSection>
