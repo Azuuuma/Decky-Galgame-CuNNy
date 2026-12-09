@@ -173,7 +173,8 @@ index ffdf96e..cb7913f 100644
  		.dstSet = descriptorSet,
 @@ -3556,43 +3585,28 @@ static void update_tmp_images( uint32_t width, uint32_t height )
  // TODO: Free the textures when anime4k UL is not used anymore
- static void update_anime4k_ul_buffers(uint32_t width, uint32_t height, uint32_t outWidth, uint32_t outHeight)
+-static void update_anime4k_ul_buffers(uint32_t width, uint32_t height, uint32_t outWidth, uint32_t outHeight)
++static void update_anime4k_ul_buffers(uint32_t slot, uint32_t width, uint32_t height, uint32_t outWidth, uint32_t outHeight)
  {
 -    if (g_output.anime4kULLayers[0][0] != nullptr
 -        && g_output.anime4kULLayers[0][0]->width() == width
@@ -196,12 +197,12 @@ index ffdf96e..cb7913f 100644
 -            }
 -        }
 -    }
-+	if (g_output.anime4kULLayers[0][0] != nullptr
-+		&& g_output.anime4kULLayers[0][0]->width() == width
-+		&& g_output.anime4kULLayers[0][0]->height() == height
-+		&& g_output.anime4kULOut != nullptr
-+		&& g_output.anime4kULOut->width() == outWidth
-+		&& g_output.anime4kULOut->height() == outHeight)
++	if (g_output.anime4kULLayers[slot][0][0] != nullptr
++		&& g_output.anime4kULLayers[slot][0][0]->width() == width
++		&& g_output.anime4kULLayers[slot][0][0]->height() == height
++		&& g_output.anime4kULOut[slot] != nullptr
++		&& g_output.anime4kULOut[slot]->width() == outWidth
++		&& g_output.anime4kULOut[slot]->height() == outHeight)
 +		return;
  
 -    for (int tex = 0; tex < 3; tex++) {
@@ -224,30 +225,32 @@ index ffdf96e..cb7913f 100644
 -    }
 +	for (int layer = 0; layer < 2; layer++) {
 +		for (int tex = 0; tex < 4; tex++) {
-+			g_output.anime4kULLayers[layer][tex] = new CVulkanTexture();
-+			if (!g_output.anime4kULLayers[layer][tex]->BInit(width, height, 1u, DRM_FORMAT_ABGR8888, createFlags, nullptr))
-+				vk_log.errorf("failed to create cunny layer[%d][%d] buffer", layer, tex);
++			g_output.anime4kULLayers[slot][layer][tex] = new CVulkanTexture();
++			if (!g_output.anime4kULLayers[slot][layer][tex]->BInit(width, height, 1u, DRM_FORMAT_ABGR8888, createFlags, nullptr))
++				vk_log.errorf("failed to create cunny layer[%u][%d][%d] buffer", slot, layer, tex);
 +		}
 +	}
-+	g_output.anime4kULOut = new CVulkanTexture();
-+	if (!g_output.anime4kULOut->BInit(outWidth, outHeight, 1u, DRM_FORMAT_ARGB8888, createFlags, nullptr))
-+		vk_log.errorf("failed to create cunny output buffer");
++	g_output.anime4kULOut[slot] = new CVulkanTexture();
++	if (!g_output.anime4kULOut[slot]->BInit(outWidth, outHeight, 1u, DRM_FORMAT_ARGB8888, createFlags, nullptr))
++		vk_log.errorf("failed to create cunny output[%u] buffer", slot);
  }
  
  
-@@ -4224,27 +4238,28 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
+@@ -4224,26 +4238,30 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
  		uint32_t outX = inputX * 2;
  		uint32_t outY = inputY * 2;
  
 +		const uint32_t pixelsPerGroup = 8;
- 		update_anime4k_ul_buffers(inputX, inputY, outX, outY);
++		const uint32_t slot = g_output.anime4kULSlot;
++		g_output.anime4kULSlot = (g_output.anime4kULSlot + 1) % VulkanOutput_t::k_uAnime4kRingSize;
++		update_anime4k_ul_buffers(slot, inputX, inputY, outX, outY);
  
 -		const int pixelsPerGroup = 8;
 -
-+		// Pass 0: INPUT -> layers[0][0..3]
++		// Pass 0: INPUT -> layers[slot][0][0..3]
  		cmdBuffer->bindPipeline(g_device.anime4kULPipeline(0));
 -		cmdBuffer->bindTargets(g_output.anime4kULLayers[0][0], g_output.anime4kULLayers[0][1], g_output.anime4kULLayers[0][2]);
-+		cmdBuffer->bindTargets(g_output.anime4kULLayers[0][0], g_output.anime4kULLayers[0][1], g_output.anime4kULLayers[0][2], g_output.anime4kULLayers[0][3]);
++		cmdBuffer->bindTargets(g_output.anime4kULLayers[slot][0][0], g_output.anime4kULLayers[slot][0][1], g_output.anime4kULLayers[slot][0][2], g_output.anime4kULLayers[slot][0][3]);
  		cmdBuffer->bindTexture(0, frameInfo->layers[0].tex);
  		cmdBuffer->setTextureSrgb(0, true);
  		cmdBuffer->setSamplerUnnormalized(0, false);
@@ -269,9 +272,9 @@ index ffdf96e..cb7913f 100644
 +			int inBuf = (pass - 1) & 1;
 +			int outBuf = pass & 1;
 +			cmdBuffer->bindPipeline(g_device.anime4kULPipeline(pass));
-+			cmdBuffer->bindTargets(g_output.anime4kULLayers[outBuf][0], g_output.anime4kULLayers[outBuf][1], g_output.anime4kULLayers[outBuf][2], g_output.anime4kULLayers[outBuf][3]);
++			cmdBuffer->bindTargets(g_output.anime4kULLayers[slot][outBuf][0], g_output.anime4kULLayers[slot][outBuf][1], g_output.anime4kULLayers[slot][outBuf][2], g_output.anime4kULLayers[slot][outBuf][3]);
 +			for (int t = 0; t < 4; t++) {
-+				cmdBuffer->bindTexture(t, g_output.anime4kULLayers[inBuf][t]);
++				cmdBuffer->bindTexture(t, g_output.anime4kULLayers[slot][inBuf][t]);
 +				cmdBuffer->setTextureSrgb(t, true);
  				cmdBuffer->setSamplerUnnormalized(t, false);
  				cmdBuffer->setSamplerNearest(t, true);
@@ -297,15 +300,15 @@ index ffdf96e..cb7913f 100644
 -		cmdBuffer->dispatch(div_roundup(inputX, pixelsPerGroup), div_roundup(inputY, pixelsPerGroup));
 -
 -		cmdBuffer->bindPipeline(g_device.anime4kULPipeline(8));
-+		// Pass 5: Depth-to-Space + INPUT residual -> anime4kULOut
++		// Pass 5: Depth-to-Space + INPUT residual -> anime4kULOut[slot]
 +		cmdBuffer->bindPipeline(g_device.anime4kULPipeline(5));
- 		cmdBuffer->bindTarget(g_output.anime4kULOut);
+ 		cmdBuffer->bindTarget(g_output.anime4kULOut[slot]);
 -
 -		for (int t = 0; t < 3; t++) {
 -			cmdBuffer->bindTexture(t, g_output.anime4kULLast[t]);
 -			cmdBuffer->setTextureSrgb(t, false);
 +		for (int t = 0; t < 4; t++) {
-+			cmdBuffer->bindTexture(t, g_output.anime4kULLayers[0][t]);
++			cmdBuffer->bindTexture(t, g_output.anime4kULLayers[slot][0][t]);
 +			cmdBuffer->setTextureSrgb(t, true);
  			cmdBuffer->setSamplerUnnormalized(t, false);
  			cmdBuffer->setSamplerNearest(t, true);
@@ -324,19 +327,22 @@ index ffdf96e..cb7913f 100644
 +		cmdBuffer->dispatch(div_roundup(inputX, pixelsPerGroup), div_roundup(inputY, pixelsPerGroup));
  
  		struct FrameInfo_t anime4kFrameInfo = *frameInfo;
- 		anime4kFrameInfo.layers[0].tex = g_output.anime4kULOut;
+ 		anime4kFrameInfo.layers[0].tex = g_output.anime4kULOut[slot];
 diff --git a/src/rendervulkan.hpp b/src/rendervulkan.hpp
 index b2b6132..efc4716 100644
 --- a/src/rendervulkan.hpp
 +++ b/src/rendervulkan.hpp
-@@ -548,7 +548,7 @@ struct VulkanOutput_t
+@@ -548,7 +548,9 @@ struct VulkanOutput_t
  	gamescope::OwningRc<CVulkanTexture> nisUsmImage;
  
  	// Anime4K UL - 7 layers × 3 textures + 3 final + 1 output
 -	gamescope::OwningRc<CVulkanTexture> anime4kULLayers[7][3];
-+	gamescope::OwningRc<CVulkanTexture> anime4kULLayers[2][4];
++	static constexpr uint32_t k_uAnime4kRingSize = 4;
++	gamescope::OwningRc<CVulkanTexture> anime4kULLayers[k_uAnime4kRingSize][2][4];
  	gamescope::OwningRc<CVulkanTexture> anime4kULLast[3];
- 	gamescope::OwningRc<CVulkanTexture> anime4kULOut;
+-	gamescope::OwningRc<CVulkanTexture> anime4kULOut;
++	gamescope::OwningRc<CVulkanTexture> anime4kULOut[k_uAnime4kRingSize];
++	uint32_t anime4kULSlot = 0;
  };
 @@ -884,7 +884,7 @@ protected:
  	std::unordered_map< SamplerState, VkSampler > m_samplerCache;

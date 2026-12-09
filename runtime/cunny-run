@@ -64,9 +64,17 @@ H_OUT=${H_OUT:-1080}
 if pgrep -x plasmashell >/dev/null 2>&1 || [ "${XDG_CURRENT_DESKTOP:-}" = "KDE" ]; then
   echo "MODE=desktop AUTO_OUT=${W_OUT}x${H_OUT} SESSION=${XDG_SESSION_TYPE:-unknown} WAYLAND=${WAYLAND_DISPLAY:-none}" > /tmp/cunny-run.log
   if [ -n "${WAYLAND_DISPLAY:-}" ]; then
-    exec env LD_PRELOAD="" RADV_DEBUG=syncshaders ENABLE_GAMESCOPE_WSI=0       DXVK_CONFIG="d3d9.maxFrameRate=60;dxgi.maxFrameRate=60"       "$HOME/.local/bin/gamescope-cunny" -w "$W_IN" -h "$H_IN" -W "$W_OUT" -H "$H_OUT" -r 60 -f       --force-composition --disable-color-management --backend wayland --filter anime4k -- "$@" 2> /tmp/cunny-run-err.log
+    exec env LD_PRELOAD="" RADV_DEBUG=syncshaders ENABLE_GAMESCOPE_WSI=0 \
+      MESA_VK_WSI_PRESENT_MODE=fifo vblank_mode=3 \
+      DXVK_CONFIG="d3d9.maxFrameRate=60;dxgi.maxFrameRate=60" \
+      "$HOME/.local/bin/gamescope-cunny" -w "$W_IN" -h "$H_IN" -W "$W_OUT" -H "$H_OUT" -r 60 -f \
+      --force-composition --disable-color-management --backend wayland --filter anime4k -- "$@" 2> /tmp/cunny-run-err.log
   else
-    exec env LD_PRELOAD="" RADV_DEBUG=syncshaders ENABLE_GAMESCOPE_WSI=0 SDL_VIDEODRIVER=x11       DXVK_CONFIG="d3d9.maxFrameRate=60;dxgi.maxFrameRate=60"       "$HOME/.local/bin/gamescope-cunny" -w "$W_IN" -h "$H_IN" -W "$W_OUT" -H "$H_OUT" -r 60 -f       --force-composition --disable-color-management --backend sdl --filter anime4k -- "$@" 2> /tmp/cunny-run-err.log
+    exec env LD_PRELOAD="" RADV_DEBUG=syncshaders ENABLE_GAMESCOPE_WSI=0 SDL_VIDEODRIVER=x11 \
+      MESA_VK_WSI_PRESENT_MODE=fifo vblank_mode=3 \
+      DXVK_CONFIG="d3d9.maxFrameRate=60;dxgi.maxFrameRate=60" \
+      "$HOME/.local/bin/gamescope-cunny" -w "$W_IN" -h "$H_IN" -W "$W_OUT" -H "$H_OUT" -r 60 -f \
+      --force-composition --disable-color-management --backend sdl --filter anime4k -- "$@" 2> /tmp/cunny-run-err.log
   fi
 fi
 
@@ -109,6 +117,7 @@ if [ "$IS_NON_STEAM" = "1" ]; then
 fi
 
 exec env RADV_DEBUG=syncshaders ENABLE_GAMESCOPE_WSI=0 SDL_VIDEODRIVER=x11 \
+  MESA_VK_WSI_PRESENT_MODE=fifo vblank_mode=3 \
   DXVK_CONFIG="d3d9.maxFrameRate=60;dxgi.maxFrameRate=60" \
   "$HOME/.local/bin/gamescope-cunny" -w "$W_IN" -h "$H_IN" -W "$W_OUT" -H "$H_OUT" -r 60 -f \
   --force-composition --disable-color-management --backend sdl --filter anime4k -- "$@" 2> /tmp/cunny-run-err.log
