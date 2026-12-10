@@ -624,6 +624,46 @@ function Content({ lockedAppId }: ContentProps) {
       .catch(() => {});
   }, []);
 
+  const syncUpdateStateAfterCunnyInstall = () => {
+    setUpdateInfo((prev) => {
+      if (!prev) return null;
+      if (!prev.hasPluginUpdate) {
+        cachedUpdateInfo = null;
+        setUpdateMsg("");
+        return null;
+      }
+      const next: PluginUpdateInfo = {
+        ...prev,
+        cunnyInstalled: true,
+        hasCunnyUpdate: false,
+        hasUpdate: true,
+      };
+      cachedUpdateInfo = next;
+      setUpdateMsg(`${t.updateAvailable}: v${next.latestVersion} (${t.updateTagPlugin})`);
+      return next;
+    });
+    checkPluginUpdate()
+      .then((res) => {
+        if (res?.currentVersion) setPluginVersion(res.currentVersion);
+        if (res?.ok && res.hasUpdate) {
+          cachedUpdateInfo = res;
+          setUpdateInfo(res);
+          const targetLabel =
+            res.hasCunnyUpdate && res.hasPluginUpdate
+              ? t.updateTagBoth
+              : res.hasCunnyUpdate
+              ? t.updateTagCunny
+              : t.updateTagPlugin;
+          setUpdateMsg(`${t.updateAvailable}: v${res.latestVersion} (${targetLabel})`);
+        } else if (res?.ok && !res.hasUpdate) {
+          cachedUpdateInfo = null;
+          setUpdateInfo(null);
+          setUpdateMsg("");
+        }
+      })
+      .catch(() => {});
+  };
+
   const handleInjectCunny = async () => {
     if (injecting || downloadingCunny) return;
     setInjecting(true);
@@ -634,6 +674,7 @@ function Content({ lockedAppId }: ContentProps) {
         setCunnyInstalled(true);
         setNeedDownloadCunny(false);
         setConfirmUninstall(false);
+        syncUpdateStateAfterCunnyInstall();
         if (res.archivePath) {
           setPendingArchive({ path: res.archivePath, name: res.archiveName });
         }
@@ -664,6 +705,7 @@ function Content({ lockedAppId }: ContentProps) {
         setConfirmUninstall(false);
         setPendingArchive(null);
         setInjectMsg("");
+        syncUpdateStateAfterCunnyInstall();
         notify({ title: PLUGIN_NAME, body: t.downloadCunnyDone });
       } else {
         const errMsg = `${t.downloadCunnyFailed}: ${res?.error || "Unknown error"}`;
