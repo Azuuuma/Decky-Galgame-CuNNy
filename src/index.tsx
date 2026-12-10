@@ -30,6 +30,7 @@ interface EngineDetectResult {
 const detectGameEngine = callable<[appid: string], EngineDetectResult>("detect_game_engine");
 interface InstallCunnyResult {
   ok: boolean;
+  missingArchive?: boolean;
   archivePath: string;
   archiveName: string;
   error: string;
@@ -71,6 +72,7 @@ interface ReloadPluginResult {
   error: string;
 }
 const installCunny = callable<[], InstallCunnyResult>("install_cunny");
+const downloadAndInstallCunny = callable<[], PluginUpdateApplyResult>("download_and_install_cunny");
 const deleteArchive = callable<[archive_path: string], BasicOpResult>("delete_archive");
 const uninstallCunny = callable<[], BasicOpResult>("uninstall_cunny");
 const getInstalledGames = callable<[], BackendInstalledApp[]>("get_installed_games");
@@ -160,9 +162,14 @@ const TRANSLATIONS = {
     detectPrefix: "Detected",
     detectRecOn: "WineD3D recommended",
     detectRecOff: "Off recommended",
-    injectBtn: "Import cuNNy",
+    injectBtn: "Import CuNNy",
     injectBusy: "Injecting...",
-    injectHint: "Place cuNNy-4x16-NVL archive in ~/Downloads first",
+    injectHint: "Place CuNNy-4x16-NVL archive in ~/Downloads first",
+    missingArchiveHint: "No CuNNy-4x16-NVL archive found in ~/Downloads. Click the button above to download and install CuNNy.",
+    downloadCunnyBtn: "Download CuNNy",
+    downloadingCunny: "Downloading CuNNy...",
+    downloadCunnyDone: "CuNNy downloaded and installed!",
+    downloadCunnyFailed: "CuNNy download failed",
     delArchivePrompt: "Injected! Delete archive?",
     delArchiveBtn: "Delete Archive",
     keepArchiveBtn: "Keep",
@@ -182,12 +189,12 @@ const TRANSLATIONS = {
     updateAvailable: "Update available",
     updateNowBtn: "Update to",
     updatingPlugin: "Downloading & Updating...",
-    updatingCunny: "Updating cuNNy runtime...",
-    cunnyUpdatedNextPlugin: "cuNNy updated. Updating plugin...",
-    cunnyUpdateDone: "cuNNy runtime updated!",
-    cunnyUpdateFailed: "cuNNy update failed, plugin update aborted",
-    updateTagBoth: "cuNNy + Plugin",
-    updateTagCunny: "cuNNy",
+    updatingCunny: "Updating CuNNy runtime...",
+    cunnyUpdatedNextPlugin: "CuNNy updated. Updating plugin...",
+    cunnyUpdateDone: "CuNNy runtime updated!",
+    cunnyUpdateFailed: "CuNNy update failed, plugin update aborted",
+    updateTagBoth: "CuNNy + Plugin",
+    updateTagCunny: "CuNNy",
     updateTagPlugin: "Plugin",
     updateNoAsset: "No plugin .zip found in latest release",
     updateSuccessReload: "Updated! Reloading Decky...",
@@ -224,9 +231,14 @@ const TRANSLATIONS = {
     detectPrefix: "检测",
     detectRecOn: "建议开启",
     detectRecOff: "建议关闭",
-    injectBtn: "导入cuNNy",
+    injectBtn: "导入CuNNy",
     injectBusy: "正在解压注入...",
-    injectHint: "请先将 cuNNy-4x16-NVL 压缩包下载到 ~/Downloads",
+    injectHint: "请先将 CuNNy-4x16-NVL 压缩包下载到 ~/Downloads",
+    missingArchiveHint: "未在 ~/Downloads 找到 CuNNy-4x16-NVL 压缩包，点击上方按钮可直接下载并安装 CuNNy",
+    downloadCunnyBtn: "下载CuNNy",
+    downloadingCunny: "正在下载并安装 CuNNy...",
+    downloadCunnyDone: "CuNNy 已下载并安装完成",
+    downloadCunnyFailed: "CuNNy 下载失败",
     delArchivePrompt: "注入完成，是否删除压缩包？",
     delArchiveBtn: "删除压缩包",
     keepArchiveBtn: "保留",
@@ -246,12 +258,12 @@ const TRANSLATIONS = {
     updateAvailable: "发现新版本",
     updateNowBtn: "更新至",
     updatingPlugin: "正在下载并更新...",
-    updatingCunny: "正在更新 cuNNy 超分环境...",
-    cunnyUpdatedNextPlugin: "cuNNy 更新完成，正在更新插件...",
-    cunnyUpdateDone: "cuNNy 超分环境已更新完成",
-    cunnyUpdateFailed: "cuNNy 更新失败，已中止插件更新",
-    updateTagBoth: "cuNNy + 插件",
-    updateTagCunny: "cuNNy 超分",
+    updatingCunny: "正在更新 CuNNy 超分环境...",
+    cunnyUpdatedNextPlugin: "CuNNy 更新完成，正在更新插件...",
+    cunnyUpdateDone: "CuNNy 超分环境已更新完成",
+    cunnyUpdateFailed: "CuNNy 更新失败，已中止插件更新",
+    updateTagBoth: "CuNNy + 插件",
+    updateTagCunny: "CuNNy 超分",
     updateTagPlugin: "插件",
     updateNoAsset: "最新 Release 中未找到插件 zip 包",
     updateSuccessReload: "更新完成，正在重载 Decky...",
@@ -288,9 +300,14 @@ const TRANSLATIONS = {
     detectPrefix: "検出",
     detectRecOn: "オン推奨",
     detectRecOff: "オフ推奨",
-    injectBtn: "cuNNyを導入",
+    injectBtn: "CuNNyを導入",
     injectBusy: "展開・導入中...",
-    injectHint: "~/Downloads に cuNNy-4x16-NVL 圧縮ファイルを配置してください",
+    injectHint: "~/Downloads に CuNNy-4x16-NVL 圧縮ファイルを配置してください",
+    missingArchiveHint: "~/Downloads に CuNNy-4x16-NVL 圧縮ファイルが見つかりません。上のボタンから直接ダウンロードして導入できます",
+    downloadCunnyBtn: "CuNNyをダウンロード",
+    downloadingCunny: "CuNNy をダウンロード・導入中...",
+    downloadCunnyDone: "CuNNy のダウンロードと導入が完了しました",
+    downloadCunnyFailed: "CuNNy のダウンロードに失敗しました",
     delArchivePrompt: "導入完了。圧縮ファイルを削除しますか？",
     delArchiveBtn: "圧縮ファイルを削除",
     keepArchiveBtn: "残す",
@@ -310,12 +327,12 @@ const TRANSLATIONS = {
     updateAvailable: "新しいバージョンがあります",
     updateNowBtn: "更新する",
     updatingPlugin: "ダウンロード・更新中...",
-    updatingCunny: "cuNNy ランタイムを更新中...",
-    cunnyUpdatedNextPlugin: "cuNNy 更新完了、プラグインを更新中...",
-    cunnyUpdateDone: "cuNNy ランタイムを更新しました",
-    cunnyUpdateFailed: "cuNNy の更新に失敗したため、プラグイン更新を中止しました",
-    updateTagBoth: "cuNNy + プラグイン",
-    updateTagCunny: "cuNNy",
+    updatingCunny: "CuNNy ランタイムを更新中...",
+    cunnyUpdatedNextPlugin: "CuNNy 更新完了、プラグインを更新中...",
+    cunnyUpdateDone: "CuNNy ランタイムを更新しました",
+    cunnyUpdateFailed: "CuNNy の更新に失敗したため、プラグイン更新を中止しました",
+    updateTagBoth: "CuNNy + プラグイン",
+    updateTagCunny: "CuNNy",
     updateTagPlugin: "プラグイン",
     updateNoAsset: "最新リリースにプラグインの zip が見つかりません",
     updateSuccessReload: "更新完了。Decky を再読み込みします...",
@@ -575,6 +592,8 @@ function Content({ lockedAppId }: ContentProps) {
   const [engineInfo, setEngineInfo] = useState<EngineDetectResult | null>(null);
   const [cunnyInstalled, setCunnyInstalled] = useState<boolean>(true);
   const [injecting, setInjecting] = useState<boolean>(false);
+  const [downloadingCunny, setDownloadingCunny] = useState<boolean>(false);
+  const [needDownloadCunny, setNeedDownloadCunny] = useState<boolean>(false);
   const [injectMsg, setInjectMsg] = useState<string>("");
   const [pendingArchive, setPendingArchive] = useState<{ path: string; name: string } | null>(null);
   const [confirmUninstall, setConfirmUninstall] = useState<boolean>(false);
@@ -606,24 +625,57 @@ function Content({ lockedAppId }: ContentProps) {
   }, []);
 
   const handleInjectCunny = async () => {
-    if (injecting) return;
+    if (injecting || downloadingCunny) return;
     setInjecting(true);
     setInjectMsg("");
     try {
       const res = await installCunny();
       if (res?.ok) {
         setCunnyInstalled(true);
+        setNeedDownloadCunny(false);
         setConfirmUninstall(false);
         if (res.archivePath) {
           setPendingArchive({ path: res.archivePath, name: res.archiveName });
         }
+      } else if (res?.missingArchive || /no\s+cunny.*archive\s+found/i.test(res?.error || "")) {
+        setNeedDownloadCunny(true);
+        setInjectMsg(t.missingArchiveHint);
       } else {
+        setNeedDownloadCunny(false);
         setInjectMsg(res?.error || "Failed");
       }
     } catch (e) {
+      setNeedDownloadCunny(false);
       setInjectMsg(String(e));
     } finally {
       setInjecting(false);
+    }
+  };
+
+  const handleDownloadCunny = async () => {
+    if (injecting || downloadingCunny) return;
+    setDownloadingCunny(true);
+    setInjectMsg(t.downloadingCunny);
+    try {
+      const res = await downloadAndInstallCunny();
+      if (res?.ok) {
+        setCunnyInstalled(true);
+        setNeedDownloadCunny(false);
+        setConfirmUninstall(false);
+        setPendingArchive(null);
+        setInjectMsg("");
+        notify({ title: PLUGIN_NAME, body: t.downloadCunnyDone });
+      } else {
+        const errMsg = `${t.downloadCunnyFailed}: ${res?.error || "Unknown error"}`;
+        setInjectMsg(errMsg);
+        notify({ title: t.downloadCunnyFailed, body: res?.error || "" });
+      }
+    } catch (e) {
+      const errMsg = `${t.downloadCunnyFailed}: ${String(e)}`;
+      setInjectMsg(errMsg);
+      notify({ title: t.downloadCunnyFailed, body: String(e) });
+    } finally {
+      setDownloadingCunny(false);
     }
   };
 
@@ -644,6 +696,7 @@ function Content({ lockedAppId }: ContentProps) {
       const res = await uninstallCunny();
       if (res?.ok) {
         setCunnyInstalled(false);
+        setNeedDownloadCunny(false);
         setPendingArchive(null);
         setInjectMsg(t.uninstallDone);
       }
@@ -931,7 +984,7 @@ function Content({ lockedAppId }: ContentProps) {
 
     setUpdatingPlugin(true);
     try {
-      // Step 1: Update cuNNy runtime first; abort plugin update if this fails
+      // Step 1: Update CuNNy runtime first; abort plugin update if this fails
       if (needCunny) {
         setUpdateMsg(t.updatingCunny);
         const cunnyRes = await updateCunnyRuntime(
@@ -949,7 +1002,7 @@ function Content({ lockedAppId }: ContentProps) {
         setConfirmUninstall(false);
       }
 
-      // Step 2: Update Decky plugin only after cuNNy succeeded or had no update
+      // Step 2: Update Decky plugin only after CuNNy succeeded or had no update
       if (needPlugin) {
         setUpdateMsg(needCunny ? t.cunnyUpdatedNextPlugin : t.updatingPlugin);
         const res = await updatePlugin(updateInfo.downloadUrl);
@@ -1212,17 +1265,24 @@ function Content({ lockedAppId }: ContentProps) {
         )}
         {!cunnyInstalled && (
           <PanelSection title={t.envWarningTitle}>
-      {!cunnyInstalled && (
           <PanelSectionRow>
-            <ButtonItem layout="below" disabled={injecting} onClick={handleInjectCunny}>
-              {injecting ? t.injectBusy : t.injectBtn}
+            <ButtonItem
+              layout="below"
+              disabled={injecting || downloadingCunny}
+              onClick={needDownloadCunny ? handleDownloadCunny : handleInjectCunny}
+            >
+              {injecting
+                ? t.injectBusy
+                : downloadingCunny
+                ? t.downloadingCunny
+                : needDownloadCunny
+                ? t.downloadCunnyBtn
+                : t.injectBtn}
             </ButtonItem>
             <div style={{ fontSize: "12px", opacity: 0.75, marginTop: "6px" }}>
               {injectMsg || t.injectHint}
             </div>
           </PanelSectionRow>
-        )}
-        
         <PanelSectionRow>
       <div style={{ fontSize: "12px", color: "#ff6b6b" }}>{t.envWarningBody}</div>
       </PanelSectionRow>

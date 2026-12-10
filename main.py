@@ -15,13 +15,20 @@ BACKUP_FILE = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "launch_backups.json
 SETTINGS_FILE = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "settings.json")
 MANIFEST_FILE = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "installed_manifest.json")
 
-GITHUB_REPO = "Azuuuma/Decky-Galgame-cuNNy"
+GITHUB_REPO = "Azuuuma/Decky-Galgame-CuNNy"
 GITHUB_LATEST_RELEASE_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 ALLOWED_UPDATE_URL_PREFIXES = (
     f"https://github.com/{GITHUB_REPO}/",
     "https://objects.githubusercontent.com/",
     "https://release-assets.githubusercontent.com/",
 )
+
+
+def _is_allowed_update_url(url: str) -> bool:
+    if not url:
+        return False
+    low = url.lower()
+    return low.startswith(tuple(p.lower() for p in ALLOWED_UPDATE_URL_PREFIXES))
 
 IGNORED_STEAM_APPIDS = {
     "228980",  # Steamworks Common Redistributables
@@ -376,7 +383,7 @@ def _http_get_text(url: str) -> str:
                 "--max-time",
                 "30",
                 "-H",
-                "User-Agent: Decky-Galgame-cuNNy",
+                "User-Agent: Decky-Galgame-CuNNy",
                 url,
             ],
             capture_output=True,
@@ -384,7 +391,7 @@ def _http_get_text(url: str) -> str:
             check=True,
         )
         return res.stdout
-    req = urllib.request.Request(url, headers={"User-Agent": "Decky-Galgame-cuNNy"})
+    req = urllib.request.Request(url, headers={"User-Agent": "Decky-Galgame-CuNNy"})
     with urllib.request.urlopen(req, timeout=30, context=_build_ssl_context()) as resp:
         return resp.read().decode("utf-8", errors="ignore")
 
@@ -404,7 +411,7 @@ def _http_resolve_final_url(url: str) -> str:
                 "--max-time",
                 "30",
                 "-H",
-                "User-Agent: Decky-Galgame-cuNNy",
+                "User-Agent: Decky-Galgame-CuNNy",
                 url,
             ],
             capture_output=True,
@@ -412,7 +419,7 @@ def _http_resolve_final_url(url: str) -> str:
             check=True,
         )
         return res.stdout.strip()
-    req = urllib.request.Request(url, headers={"User-Agent": "Decky-Galgame-cuNNy"})
+    req = urllib.request.Request(url, headers={"User-Agent": "Decky-Galgame-CuNNy"})
     with urllib.request.urlopen(req, timeout=30, context=_build_ssl_context()) as resp:
         return resp.geturl()
 
@@ -464,7 +471,7 @@ def _http_get_json(url: str) -> dict:
                 "-H",
                 "Accept: application/vnd.github+json",
                 "-H",
-                "User-Agent: Decky-Galgame-cuNNy",
+                "User-Agent: Decky-Galgame-CuNNy",
                 url,
             ],
             capture_output=True,
@@ -476,7 +483,7 @@ def _http_get_json(url: str) -> dict:
         url,
         headers={
             "Accept": "application/vnd.github+json",
-            "User-Agent": "Decky-Galgame-cuNNy",
+            "User-Agent": "Decky-Galgame-CuNNy",
         },
     )
     with urllib.request.urlopen(req, timeout=30, context=_build_ssl_context()) as resp:
@@ -494,7 +501,7 @@ def _http_download_file(url: str, dest_path: str):
                 "--max-time",
                 "120",
                 "-H",
-                "User-Agent: Decky-Galgame-cuNNy",
+                "User-Agent: Decky-Galgame-CuNNy",
                 "-o",
                 dest_path,
                 url,
@@ -502,7 +509,7 @@ def _http_download_file(url: str, dest_path: str):
             check=True,
         )
         return
-    req = urllib.request.Request(url, headers={"User-Agent": "Decky-Galgame-cuNNy"})
+    req = urllib.request.Request(url, headers={"User-Agent": "Decky-Galgame-CuNNy"})
     with urllib.request.urlopen(req, timeout=120, context=_build_ssl_context()) as resp:
         with open(dest_path, "wb") as f:
             shutil.copyfileobj(resp, f)
@@ -966,11 +973,49 @@ class Plugin:
         if not archive_path:
             return {
                 "ok": False,
+                "missingArchive": True,
                 "archivePath": "",
                 "archiveName": "",
-                "error": "No cuNNy-4x16-NVL archive found in ~/Downloads",
+                "error": "No CuNNy-4x16-NVL archive found in ~/Downloads",
             }
         return await self._install_cunny_archive(archive_path, version=_get_local_plugin_version())
+
+    async def download_and_install_cunny(self) -> dict:
+        try:
+            try:
+                release = _fetch_latest_release_via_web()
+            except Exception:
+                release = _http_get_json(GITHUB_LATEST_RELEASE_URL)
+            tag = str(release.get("tag_name", "")).strip()
+            latest = tag.lstrip("vV") or tag
+            assets = release.get("assets") or []
+
+            tar_exts = (".tar.gz", ".tgz", ".tar.xz", ".tar.zst", ".tar.bz2", ".tar")
+            chosen_cunny = None
+            for asset in assets:
+                name = str(asset.get("name", ""))
+                low = name.lower()
+                if low.endswith(tar_exts) and ("cunny" in low or "4x16" in low):
+                    chosen_cunny = asset
+                    break
+            if not chosen_cunny:
+                for asset in assets:
+                    name = str(asset.get("name", ""))
+                    if name.lower().endswith(tar_exts):
+                        chosen_cunny = asset
+                        break
+
+            cunny_download_url = str(chosen_cunny.get("browser_download_url", "")) if chosen_cunny else ""
+            if not cunny_download_url:
+                return {
+                    "ok": False,
+                    "version": "",
+                    "error": "No CuNNy-4x16-NVL archive found in latest release",
+                }
+            return await self.update_cunny_runtime(cunny_download_url, version=latest)
+        except Exception as e:
+            decky.logger.error(f"download_and_install_cunny failed: {e}")
+            return {"ok": False, "version": "", "error": str(e)}
 
     async def delete_archive(self, archive_path: str) -> dict:
         try:
@@ -1098,6 +1143,7 @@ class Plugin:
             has_cunny_update = bool(
                 cunny_download_url
                 and latest
+                and not _is_newer_version(current, latest)
                 and (not cunny_installed or _is_newer_version(latest, cunny_version or current))
             )
             has_update = has_plugin_update or has_cunny_update
@@ -1139,13 +1185,13 @@ class Plugin:
             }
 
     async def update_cunny_runtime(self, download_url: str, version: str = "") -> dict:
-        if not download_url or not download_url.startswith(ALLOWED_UPDATE_URL_PREFIXES):
-            return {"ok": False, "version": "", "error": "Invalid cuNNy update URL"}
+        if not _is_allowed_update_url(download_url):
+            return {"ok": False, "version": "", "error": "Invalid CuNNy update URL"}
 
         staging = os.path.join(decky.DECKY_USER_HOME, ".cache", "galgame-cunny-runtime-update")
         url_name = urllib.parse.unquote(urllib.parse.urlparse(download_url).path.rsplit("/", 1)[-1])
         if not url_name.lower().endswith(ARCHIVE_EXTS):
-            url_name = "cuNNy-4x16-NVL.tar.gz"
+            url_name = "CuNNy-4x16-NVL.tar.gz"
         archive_path = os.path.join(staging, url_name)
 
         try:
@@ -1159,7 +1205,7 @@ class Plugin:
                 installed_ver = res.get("version", version.strip().lstrip("vV"))
                 decky.logger.info(f"CuNNy runtime updated to version {installed_ver}")
                 return {"ok": True, "version": installed_ver, "error": ""}
-            return {"ok": False, "version": "", "error": res.get("error", "Failed to install cuNNy runtime")}
+            return {"ok": False, "version": "", "error": res.get("error", "Failed to install CuNNy runtime")}
         except Exception as e:
             decky.logger.error(f"update_cunny_runtime failed: {e}")
             return {"ok": False, "version": "", "error": str(e)}
@@ -1168,7 +1214,7 @@ class Plugin:
                 shutil.rmtree(staging, ignore_errors=True)
 
     async def update_plugin(self, download_url: str) -> dict:
-        if not download_url or not download_url.startswith(ALLOWED_UPDATE_URL_PREFIXES):
+        if not _is_allowed_update_url(download_url):
             return {"ok": False, "version": "", "error": "Invalid update URL"}
 
         staging = os.path.join(decky.DECKY_USER_HOME, ".cache", "galgame-cunny-plugin-update")

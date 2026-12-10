@@ -17,7 +17,7 @@
 - 自动适配输出分辨率：启动时自动识别当前活跃显示器分辨率（外接显示器优先，掌机模式自动适配 1280x800），无需手动修改脚本
 - 完整游戏库识别与记忆选择：同时扫描本地 Steam 游戏库（含内置存储与 SD 卡/外接存储）及非 Steam 快捷方式，支持自动与手动刷新，并记住上次选择的游戏方便微调参数
 - 内置 40+ Galgame 引擎与图形接口检测：自动扫描游戏目录识别引擎及 DirectX 版本（DDraw / D3D8 / D3D9 / D3D11 等），智能推荐是否开启 PROTON_USE_WINED3D=1
-- 插件内一键导入、清理与联合更新：无需敲命令行，在游戏模式下即可导入运行包、清理安装包与卸载文件；打开插件时静默检查更新，支持一键按顺序更新 cuNNy 超分环境与插件本体并自动重载 Decky
+- 插件内一键导入、清理与联合更新：无需敲命令行，在游戏模式下即可导入运行包、清理安装包与卸载文件；打开插件时静默检查更新，支持一键按顺序更新 CuNNy 超分环境与插件本体并自动重载 Decky
 - 安全备份与还原：自动备份游戏原有的启动项，随时可一键还原；界面支持简体中文 / 日本語 / English
 
 ---
@@ -26,14 +26,14 @@
 
 请先确保你的 SteamOS 已安装 Decky Loader
 
-1. 前往本仓库的 [Releases](https://github.com/Azuuuma/Decky-Galgame-cuNNy/releases) 页面，下载以下两个文件：
-   - Decky-Galgame-cuNNy.zip（Decky 插件本体）
-   - cuNNy-4x16-NVL.tar.gz（超分运行包，约 2MB）
-2. 将 cuNNy-4x16-NVL.tar.gz 保留在下载目录 ~/Downloads/ 中（无需手动解压）
+1. 前往本仓库的 [Releases](https://github.com/Azuuuma/Decky-Galgame-CuNNy/releases) 页面，下载以下两个文件：
+   - Decky-Galgame-CuNNy.zip（Decky 插件本体）
+   - CuNNy-4x16-NVL.tar.gz（超分运行包，约 2MB）
+2. 将 CuNNy-4x16-NVL.tar.gz 保留在下载目录 ~/Downloads/ 中（无需手动解压）
 3. 切回 SteamOS 游戏模式：
    - 打开 Decky 设置，开启开发者模式（Developer Mode）
-   - 选择从 ZIP 安装插件（Install Plugin from ZIP），选中 Decky-Galgame-cuNNy.zip 完成安装
-4. 在 Decky 侧边栏打开 CuNNy-4x16-NVL 插件，点击顶部的「导入cuNNy」按钮
+   - 选择从 ZIP 安装插件（Install Plugin from ZIP），选中 Decky-Galgame-CuNNy.zip 完成安装
+4. 在 Decky 侧边栏打开 CuNNy-4x16-NVL 插件，点击顶部的「导入CuNNy」按钮（若未提前下载运行包，提示未找到安装包后，该按钮会自动切换为「下载CuNNy」，再次点击即可在线下载并安装）
 5. 导入完成后，可按页面提示直接点击「删除压缩包」释放下载目录空间
 
 ---
@@ -44,20 +44,20 @@
 2. 选择游戏的原生分辨率（大多数Galgame使用 1280x720 或 1920x1080，需要自行查找游戏对应的分辨率，选择的分辨率和游戏不符会导致超分无效果）
 3. 根据需要勾选区域设置、MangoHud（需要查看帧数功耗信息再打开，使用超分命令后自带的监测帧数会不准确），参考自动检测结果决定是否开启 PROTON_USE_WINED3D=1
 4. 点击「应用」写入启动项，直接启动游戏即可生效；如需恢复原状，点击「还原」即可
-5. 后续如需升级，可在底部的「插件更新」区域直接一键更新（会先更新 cuNNy 超分环境，再更新插件并自动重载 Decky）
+5. 后续如需升级，可在底部的「插件更新」区域直接一键更新（会先更新 CuNNy 超分环境，再更新插件并自动重载 Decky）
 
 ---
 
 # 卸载
 
 - 卸载超分运行文件：在插件中点击「删除CuNNy」（二次确认），即可彻底清理 ~/.local/bin/ 下注入的运行文件
-- 卸载插件本体：在 Decky Loader 插件管理列表中卸载 Decky-Galgame-cuNNy 即可
+- 卸载插件本体：在 Decky Loader 插件管理列表中卸载 Decky-Galgame-CuNNy 即可
 
 ---
 
 # 兼容性说明
 
-- 预编译的 cuNNy-4x16-NVL.tar.gz 面向较新版本的 SteamOS 构建，同版本或相近版本的 SteamOS 可直接运行，无需本地编译
+- 预编译的 CuNNy-4x16-NVL.tar.gz 面向较新版本的 SteamOS 构建，同版本或相近版本的 SteamOS 可直接运行，无需本地编译
 - 若未来 SteamOS 大版本更新导致底层系统动态库不兼容，可参考上游源码重新编译替换 ~/.local/bin/gamescope-cunny
 
 ---

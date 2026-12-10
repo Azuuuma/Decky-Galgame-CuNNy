@@ -17,7 +17,7 @@ Through the Decky Loader plugin and a custom gamescope build with the CuNNy-4x16
 - Automatic Output Resolution Adaptation: Dynamically detects the active display resolution on launch (prioritizing external displays and automatically adapting to 1280x800 in handheld mode) with no manual script edits required
 - Full Library Detection & Remembered Selection: Scans local Steam libraries (internal storage and SD cards / external drives) as well as Non-Steam shortcuts with auto/manual refresh, and remembers your last selected game for quick fine-tuning
 - Built-in Detection for 40+ Visual Novel Engines and Graphics APIs: Automatically scans the game directory to identify the engine and DirectX version (DDraw / D3D8 / D3D9 / D3D11, etc.), recommending whether to enable PROTON_USE_WINED3D=1
-- In-Plugin Import, Cleanup & Unified Updates: No terminal commands needed. Import or uninstall the runtime package, clean up archives, and silently check for updates on panel open—with one-click sequential updates for both the cuNNy runtime and the Decky plugin
+- In-Plugin Import, Cleanup & Unified Updates: No terminal commands needed. Import or uninstall the runtime package, clean up archives, and silently check for updates on panel open—with one-click sequential updates for both the CuNNy runtime and the Decky plugin
 - Safe Backup and Restore: Automatically backs up original game launch options for one-click restoration at any time; interface supports Simplified Chinese, Japanese, and English
 
 ---
@@ -26,14 +26,14 @@ Through the Decky Loader plugin and a custom gamescope build with the CuNNy-4x16
 
 Make sure Decky Loader is already installed on your SteamOS device
 
-1. Go to the [Releases](https://github.com/Azuuuma/Decky-Galgame-cuNNy/releases) page of this repository and download the following two files:
-   - Decky-Galgame-cuNNy.zip (Decky plugin)
-   - cuNNy-4x16-NVL.tar.gz (Upscaling runtime package, ~2MB)
-2. Keep cuNNy-4x16-NVL.tar.gz in your ~/Downloads/ directory (do not extract it manually)
+1. Go to the [Releases](https://github.com/Azuuuma/Decky-Galgame-CuNNy/releases) page of this repository and download the following two files:
+   - Decky-Galgame-CuNNy.zip (Decky plugin)
+   - CuNNy-4x16-NVL.tar.gz (Upscaling runtime package, ~2MB)
+2. Keep CuNNy-4x16-NVL.tar.gz in your ~/Downloads/ directory (do not extract it manually)
 3. Switch back to SteamOS Gaming Mode:
    - Open Decky Settings and enable Developer Mode
-   - Select Install Plugin from ZIP and choose Decky-Galgame-cuNNy.zip to install
-4. Open the CuNNy-4x16-NVL plugin in the Decky sidebar and click the Import cuNNy button at the top
+   - Select Install Plugin from ZIP and choose Decky-Galgame-CuNNy.zip to install
+4. Open the CuNNy-4x16-NVL plugin in the Decky sidebar and click the Import CuNNy button at the top (if no archive is found in ~/Downloads, the same button switches to Download CuNNy so you can download and install it directly)
 5. Once imported, you can click Delete Archive as prompted to free up space in your Downloads folder
 
 ---
@@ -44,20 +44,20 @@ Make sure Decky Loader is already installed on your SteamOS device
 2. Choose the native resolution of the game (most Visual Novels use 1280x720 or 1920x1080; you will need to check the game's actual resolution yourself, as selecting a mismatched resolution will prevent upscaling from taking effect)
 3. Optionally enable Locale settings or MangoHud (only enable this if you want to view FPS and power metrics, as the built-in FPS counter becomes inaccurate when using the upscaling wrapper), and refer to the auto-detection result to decide whether to enable PROTON_USE_WINED3D=1
 4. Click Apply to write the launch options and start the game; to revert changes, click Restore
-5. To update later, use the Plugin Update section at the bottom (updates the cuNNy runtime first, then updates and reloads the Decky plugin)
+5. To update later, use the Plugin Update section at the bottom (updates the CuNNy runtime first, then updates and reloads the Decky plugin)
 
 ---
 
 # Uninstallation
 
 - Remove Upscaling Runtime Files: Click Delete CuNNy in the plugin (click twice to confirm) to completely remove the injected runtime files under ~/.local/bin/
-- Remove Plugin: Uninstall Decky-Galgame-cuNNy from the Decky Loader plugin management list
+- Remove Plugin: Uninstall Decky-Galgame-CuNNy from the Decky Loader plugin management list
 
 ---
 
 # Compatibility Notes
 
-- The prebuilt cuNNy-4x16-NVL.tar.gz is compiled for recent versions of SteamOS and runs directly on the same or similar SteamOS versions without local compilation
+- The prebuilt CuNNy-4x16-NVL.tar.gz is compiled for recent versions of SteamOS and runs directly on the same or similar SteamOS versions without local compilation
 - If a future major SteamOS update breaks underlying system shared library compatibility, refer to the upstream source code to recompile and replace ~/.local/bin/gamescope-cunny
 
 ---
