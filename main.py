@@ -1141,10 +1141,11 @@ class Plugin:
 
             has_plugin_update = bool(latest and _is_newer_version(latest, current))
             has_cunny_update = bool(
-                cunny_download_url
+                cunny_installed
+                and cunny_download_url
                 and latest
                 and not _is_newer_version(current, latest)
-                and (not cunny_installed or _is_newer_version(latest, cunny_version or current))
+                and _is_newer_version(latest, cunny_version or current)
             )
             has_update = has_plugin_update or has_cunny_update
             return {
