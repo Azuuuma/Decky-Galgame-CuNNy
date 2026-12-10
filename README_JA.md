@@ -1,4 +1,4 @@
-# Decky-Galgame-cuNNy
+# Decky-Galgame-CuNNy
 すべてのコンテンツは AI によって作成されました
 
 [简体中文](README.md) | 日本語 | [English](README_EN.md)
