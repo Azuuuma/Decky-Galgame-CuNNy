@@ -8,7 +8,6 @@
 通过 Decky Loader 插件与定制版 gamescope 挂载 CuNNy-4x16-NVL 着色器，将低分辨率 Galgame（720p / 1080p）实时超分并自动适配当前显示器分辨率输出（支持 4K / 2K / 1080p 外接显示器及 Steam Deck）
 
 ---
-
 # 特性
 
 - 不破坏 SteamOS 只读系统：所有运行文件均安装在用户目录（~/.local/bin），无需解锁只读分区，不受 SteamOS 系统更新影响
