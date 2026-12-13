@@ -48,6 +48,15 @@ Make sure Decky Loader is already installed on your SteamOS device
 
 ---
 
+---
+
+# Known Issues
+
+- Some games may experience flickering when using upscaling.
+- Causes the built-in performance monitor to report inaccurate FPS; please enable MangoHud=1 to view the accurate frame rate
+
+---
+
 # Uninstallation
 
 - Remove Upscaling Runtime Files: Click Delete CuNNy in the plugin (click twice to confirm) to completely remove the injected runtime files under ~/.local/bin/
