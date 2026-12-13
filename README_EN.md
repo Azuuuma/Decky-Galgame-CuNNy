@@ -48,8 +48,6 @@ Make sure Decky Loader is already installed on your SteamOS device
 
 ---
 
----
-
 # Known Issues
 
 - Some games may experience flickering when using upscaling.
