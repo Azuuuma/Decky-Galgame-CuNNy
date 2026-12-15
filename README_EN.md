@@ -16,9 +16,9 @@ Through the Decky Loader plugin and a custom gamescope build with the CuNNy-4x16
 - Minimized Flickering on Upscaled Output: Custom gamescope uses a 4-slot ring buffer for CuNNy textures alongside stable frame presentation settings to eliminate intermittent flickering in certain engines (a few titles may still exhibit issues)
 - Automatic Output Resolution Adaptation: Dynamically detects the active display resolution on launch (prioritizing external displays and automatically adapting to 1280x800 in handheld mode) with no manual script edits required
 - Full Library Detection & Remembered Selection: Scans local Steam libraries (internal storage and SD cards / external drives) as well as Non-Steam shortcuts with auto/manual refresh, and remembers your last selected game for quick fine-tuning
-- Built-in Detection for 40+ Visual Novel Engines and Graphics APIs: Automatically scans the game directory to identify the engine and DirectX version (DDraw / D3D8 / D3D9 / D3D11, etc.), recommending whether to enable PROTON_USE_WINED3D=1
+- Built-in Detection for Common Visual Novel Engines and Graphics APIs: Automatically scans the game directory to identify the engine and DirectX version (DDraw / D3D8 / D3D9 / D3D11, etc.), recommending whether to enable PROTON_USE_WINED3D=1
 - In-Plugin Import, Cleanup & Unified Updates: No terminal commands needed. Import or uninstall the runtime package, clean up archives, and silently check for updates on panel open—with one-click sequential updates for both the CuNNy runtime and the Decky plugin
-- Safe Backup and Restore: Automatically backs up original game launch options for one-click restoration at any time; interface supports Simplified Chinese, Japanese, and English
+- Safe Backup and Restore: Automatically backs up original game launch options for one-click restoration at any time
 
 ---
 
@@ -41,10 +41,10 @@ Make sure Decky Loader is already installed on your SteamOS device
 # Usage
 
 1. Select the Steam or Non-Steam game you want to configure in the plugin (if a newly downloaded game does not appear yet, click Refresh Game List at the top of the game picker; the plugin also remembers your last selected game)
-2. Choose the native resolution of the game (most Visual Novels use 1280x720 or 1920x1080; you will need to check the game's actual resolution yourself, as selecting a mismatched resolution will prevent upscaling from taking effect)
+2. Choose the native resolution and frame rate of the game (most Visual Novels use 1280x720 or 1920x1080; you will need to check the game's actual resolution yourself, as selecting a mismatched resolution will prevent upscaling from taking effect. Most games run at 60 FPS, which is set by default; change it if you play a title that supports higher frame rates)
 3. Optionally enable Locale settings or MangoHud (only enable this if you want to view FPS and power metrics, as the built-in FPS counter becomes inaccurate when using the upscaling wrapper), and refer to the auto-detection result to decide whether to enable PROTON_USE_WINED3D=1
 4. Click Apply to write the launch options and start the game; to revert changes, click Restore
-5. To update later, use the Plugin Update section at the bottom (updates the CuNNy runtime first, then updates and reloads the Decky plugin)
+5. To update later, use the Plugin Update section at the bottom (updates the CuNNy runtime first, then updates the plugin; a manual restart of the Steam client may be required for changes to take effect)
 
 ---
 
