@@ -55,9 +55,9 @@ Make sure Decky Loader is already installed on your SteamOS device
 
 Example:  
 WHITE ALBUM2 and older titles using the same Leaf / Aquaplus engine (DirectDraw 7 + WMV/WMA cutscenes)  
-Launches normally in Desktop Mode, but when upscaling is enabled in Gaming Mode with newer Proton 11 compatibility layers, cold-launching directly in fullscreen may cause a black screen freeze  
-It needs to start in windowed mode to launch properly, though upscaling does not work in windowed mode; you can launch in windowed mode and switch to fullscreen inside the game to make upscaling take effect,  
-or use a specific compatibility layer  
+Launches normally in Desktop Mode, but when upscaling is enabled in Gaming Mode with newer Proton 11 compatibility layers, cold-launching directly in fullscreen may cause a black screen freeze; it needs to start in windowed mode to launch properly, though upscaling does not work in windowed mode, so you can launch in windowed mode and switch to fullscreen inside the game to make upscaling take effect,  
+or use a specific compatibility layer
+
 Tested with GE-Proton10-34, proton-cachyos-10.0-sunset-slr, and proton-cachyos-11.0-20260703-slr: all launch normally with working upscaling; the only minor drawback is a brief audio pop right as OP/ED starts, while OP/ED playback itself is normal
 
 So if you run into issues with a specific Visual Novel, it is recommended to try different versions of compatibility layers, or simply play that game in Desktop Mode
