@@ -1,26 +1,62 @@
 #!/bin/bash
+if [ "$#" -lt 2 ]; then
+  echo "Usage: cunny-run <width> <height> <command...>" >&2
+  exit 1
+fi
+
 W_IN="$1"
 H_IN="$2"
 shift 2
+
+# Optional FPS cap via CUNNY_FPS environment variable (unset defaults to 60; 0 = unlimited)
+FPS_LIMIT="60"
+if [ "${CUNNY_FPS+x}" = "x" ]; then
+  if [ "$CUNNY_FPS" = "0" ]; then
+    FPS_LIMIT=""
+  elif [ -z "$CUNNY_FPS" ]; then
+    FPS_LIMIT=""
+  elif [[ "$CUNNY_FPS" =~ ^[1-9][0-9]*$ ]]; then
+    FPS_LIMIT="${CUNNY_FPS}"
+  fi
+fi
+
+FPS_ENV=()
+FPS_ARGS=()
+if [ -n "$FPS_LIMIT" ]; then
+  DXVK_FPS_CFG="d3d9.maxFrameRate=${FPS_LIMIT};dxgi.maxFrameRate=${FPS_LIMIT}"
+  if [ -n "${DXVK_CONFIG:-}" ]; then
+    FPS_ENV+=("DXVK_CONFIG=${DXVK_CONFIG};${DXVK_FPS_CFG}")
+  else
+    FPS_ENV+=("DXVK_CONFIG=${DXVK_FPS_CFG}")
+  fi
+  FPS_ENV+=("DXVK_FRAME_RATE=${FPS_LIMIT}")
+  FPS_ARGS+=("-r" "$FPS_LIMIT")
+fi
 
 # Auto-detect active display resolution (W_OUT / H_OUT) for both Desktop and Gaming Mode
 RES_OUT=$(python3 - << 'PY_RES'
 import glob, os, re, subprocess
 
+def read_text(path):
+    with open(path, "r", encoding="utf-8", errors="ignore") as f:
+        return f.read()
+
 def from_drm():
     ext, edp = None, None
     for st in sorted(glob.glob("/sys/class/drm/card*-*/status")):
         try:
-            if open(st).read().strip() != "connected":
+            if read_text(st).strip() != "connected":
                 continue
             d = os.path.dirname(st)
             en = os.path.join(d, "enabled")
-            if os.path.isfile(en) and open(en).read().strip() != "enabled":
+            if os.path.isfile(en) and read_text(en).strip() != "enabled":
                 continue
             mp = os.path.join(d, "modes")
             if not os.path.isfile(mp):
                 continue
-            m = re.match(r"(\d{3,5})x(\d{3,5})", open(mp).readline().strip())
+            lines = read_text(mp).splitlines()
+            first_line = lines[0].strip() if lines else ""
+            m = re.match(r"(\d{3,5})x(\d{3,5})", first_line)
             if not m:
                 continue
             w, h = int(m.group(1)), int(m.group(2))
@@ -62,18 +98,18 @@ W_OUT=${W_OUT:-1920}
 H_OUT=${H_OUT:-1080}
 
 if pgrep -x plasmashell >/dev/null 2>&1 || [ "${XDG_CURRENT_DESKTOP:-}" = "KDE" ]; then
-  echo "MODE=desktop AUTO_OUT=${W_OUT}x${H_OUT} SESSION=${XDG_SESSION_TYPE:-unknown} WAYLAND=${WAYLAND_DISPLAY:-none}" > /tmp/cunny-run.log
+  echo "MODE=desktop AUTO_OUT=${W_OUT}x${H_OUT} FPS=${FPS_LIMIT:-unlimited} SESSION=${XDG_SESSION_TYPE:-unknown} WAYLAND=${WAYLAND_DISPLAY:-none}" > /tmp/cunny-run.log
   if [ -n "${WAYLAND_DISPLAY:-}" ]; then
     exec env LD_PRELOAD="" RADV_DEBUG=syncshaders ENABLE_GAMESCOPE_WSI=0 \
       MESA_VK_WSI_PRESENT_MODE=fifo vblank_mode=3 \
-      DXVK_CONFIG="d3d9.maxFrameRate=60;dxgi.maxFrameRate=60" \
-      "$HOME/.local/bin/gamescope-cunny" -w "$W_IN" -h "$H_IN" -W "$W_OUT" -H "$H_OUT" -r 60 -f \
+      ${FPS_ENV[@]+"${FPS_ENV[@]}"} \
+      "$HOME/.local/bin/gamescope-cunny" -w "$W_IN" -h "$H_IN" -W "$W_OUT" -H "$H_OUT" ${FPS_ARGS[@]+"${FPS_ARGS[@]}"} -f \
       --force-composition --disable-color-management --backend wayland --filter anime4k -- "$@" 2> /tmp/cunny-run-err.log
   else
     exec env LD_PRELOAD="" RADV_DEBUG=syncshaders ENABLE_GAMESCOPE_WSI=0 SDL_VIDEODRIVER=x11 \
       MESA_VK_WSI_PRESENT_MODE=fifo vblank_mode=3 \
-      DXVK_CONFIG="d3d9.maxFrameRate=60;dxgi.maxFrameRate=60" \
-      "$HOME/.local/bin/gamescope-cunny" -w "$W_IN" -h "$H_IN" -W "$W_OUT" -H "$H_OUT" -r 60 -f \
+      ${FPS_ENV[@]+"${FPS_ENV[@]}"} \
+      "$HOME/.local/bin/gamescope-cunny" -w "$W_IN" -h "$H_IN" -W "$W_OUT" -H "$H_OUT" ${FPS_ARGS[@]+"${FPS_ARGS[@]}"} -f \
       --force-composition --disable-color-management --backend sdl --filter anime4k -- "$@" 2> /tmp/cunny-run-err.log
   fi
 fi
@@ -83,12 +119,12 @@ IS_NON_STEAM=0
 if [ "$APPID" = "0" ] || [ -z "$APPID" ] || [ "$APPID" -ge 2147483648 ] 2>/dev/null; then
   IS_NON_STEAM=1
   if [ "$APPID" = "0" ] || [ -z "$APPID" ]; then
-    [ -n "${SteamGameId:-}" ] && APPID=$(python3 -c 'import sys; print(int(sys.argv[1]) >> 32)' "$SteamGameId")
+    [ -n "${SteamGameId:-}" ] && APPID=$(python3 -c 'import sys; print(int(sys.argv[1]) >> 32)' "$SteamGameId" 2>/dev/null || echo 0)
   fi
 fi
 
 {
-  echo "MODE=gamemode AUTO_OUT=${W_OUT}x${H_OUT} DISPLAY=${DISPLAY:-} SteamAppId=${SteamAppId:-} SteamGameId=${SteamGameId:-} IS_NON_STEAM=$IS_NON_STEAM INIT_APPID=$APPID"
+  echo "MODE=gamemode AUTO_OUT=${W_OUT}x${H_OUT} FPS=${FPS_LIMIT:-unlimited} DISPLAY=${DISPLAY:-} SteamAppId=${SteamAppId:-} SteamGameId=${SteamGameId:-} IS_NON_STEAM=$IS_NON_STEAM INIT_APPID=$APPID"
   xprop -d :0 -root GAMESCOPECTRL_BASELAYER_APPID 2>&1
 } > /tmp/cunny-run.log
 
@@ -118,6 +154,6 @@ fi
 
 exec env RADV_DEBUG=syncshaders ENABLE_GAMESCOPE_WSI=0 SDL_VIDEODRIVER=x11 \
   MESA_VK_WSI_PRESENT_MODE=fifo vblank_mode=3 \
-  DXVK_CONFIG="d3d9.maxFrameRate=60;dxgi.maxFrameRate=60" \
-  "$HOME/.local/bin/gamescope-cunny" -w "$W_IN" -h "$H_IN" -W "$W_OUT" -H "$H_OUT" -r 60 -f \
+  ${FPS_ENV[@]+"${FPS_ENV[@]}"} \
+  "$HOME/.local/bin/gamescope-cunny" -w "$W_IN" -h "$H_IN" -W "$W_OUT" -H "$H_OUT" ${FPS_ARGS[@]+"${FPS_ARGS[@]}"} -f \
   --force-composition --disable-color-management --backend sdl --filter anime4k -- "$@" 2> /tmp/cunny-run-err.log
