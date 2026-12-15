@@ -2167,14 +2167,11 @@ class Plugin:
                     for r, _, fs in os.walk(local_root):
                         for f in fs:
                             before_local.add(os.path.join(r, f))
-                subprocess.run(
-                    ["bash", install_sh],
-                    cwd=src_root,
-                    env=env,
-                    user=uid,
-                    group=gid,
-                    check=True,
-                )
+                run_kwargs = {"cwd": src_root, "env": env, "check": True}
+                if os.geteuid() == 0:
+                    run_kwargs["user"] = uid
+                    run_kwargs["group"] = gid
+                subprocess.run(["bash", install_sh], **run_kwargs)
                 if os.path.isdir(local_root):
                     for r, _, fs in os.walk(local_root):
                         for f in fs:
@@ -2448,7 +2445,7 @@ class Plugin:
                 shutil.rmtree(staging)
             os.makedirs(staging, exist_ok=True)
 
-            _http_download_file(download_url, archive_path)
+            await asyncio.to_thread(_http_download_file, download_url, archive_path)
             res = await self._install_cunny_archive(archive_path, version=version)
             if res.get("ok"):
                 installed_ver = res.get("version", version.strip().lstrip("vV"))
@@ -2475,7 +2472,7 @@ class Plugin:
                 shutil.rmtree(staging)
             os.makedirs(extract_dir, exist_ok=True)
 
-            _http_download_file(download_url, zip_path)
+            await asyncio.to_thread(_http_download_file, download_url, zip_path)
             _extract_archive(zip_path, extract_dir)
 
             src_root = _find_plugin_root(extract_dir)
@@ -2487,6 +2484,7 @@ class Plugin:
                 }
 
             plugin_dir = decky.DECKY_PLUGIN_DIR
+            is_root = os.geteuid() == 0
             try:
                 st = os.stat(plugin_dir)
                 dir_uid, dir_gid = st.st_uid, st.st_gid
@@ -2496,22 +2494,57 @@ class Plugin:
             new_dist = os.path.join(src_root, "dist")
             old_dist = os.path.join(plugin_dir, "dist")
             if os.path.isdir(new_dist) and os.path.isdir(old_dist):
-                shutil.rmtree(old_dist, ignore_errors=True)
+                for child in os.listdir(old_dist):
+                    cp = os.path.join(old_dist, child)
+                    try:
+                        if os.path.isdir(cp) and not os.path.islink(cp):
+                            shutil.rmtree(cp, ignore_errors=True)
+                        else:
+                            os.remove(cp)
+                    except OSError:
+                        pass
 
+            critical_entries = {"main.py", "package.json", "dist"}
             for entry in os.listdir(src_root):
                 if entry in (".git", "__pycache__", ".DS_Store"):
                     continue
                 sp = os.path.join(src_root, entry)
                 dp = os.path.join(plugin_dir, entry)
-                if os.path.isdir(sp):
-                    shutil.copytree(sp, dp, dirs_exist_ok=True, symlinks=True)
-                    _chown_tree(dp, dir_uid, dir_gid)
-                else:
-                    shutil.copy2(sp, dp)
+
+                if entry == "plugin.json" and os.path.isfile(dp):
                     try:
-                        os.lchown(dp, dir_uid, dir_gid)
+                        with open(sp, "rb") as f1, open(dp, "rb") as f2:
+                            if f1.read() == f2.read():
+                                continue
                     except OSError:
                         pass
+
+                try:
+                    if os.path.isdir(sp):
+                        shutil.copytree(
+                            sp,
+                            dp,
+                            dirs_exist_ok=True,
+                            symlinks=True,
+                            copy_function=shutil.copyfile,
+                        )
+                        if is_root:
+                            _chown_tree(dp, dir_uid, dir_gid)
+                    else:
+                        shutil.copyfile(sp, dp)
+                        try:
+                            shutil.copymode(sp, dp)
+                        except OSError:
+                            pass
+                        if is_root:
+                            try:
+                                os.lchown(dp, dir_uid, dir_gid)
+                            except OSError:
+                                pass
+                except PermissionError:
+                    if entry in critical_entries:
+                        raise
+                    decky.logger.warning(f"Skipping read-only entry during self-update: {entry}")
 
             new_version = _get_local_plugin_version()
             decky.logger.info(f"Plugin updated to version {new_version}")
@@ -2525,7 +2558,7 @@ class Plugin:
 
     async def reload_plugin(self) -> dict:
         try:
-            if shutil.which("systemctl"):
+            if os.geteuid() == 0 and shutil.which("systemctl"):
                 subprocess.Popen(
                     ["sh", "-c", "sleep 1.2 && systemctl restart plugin_loader.service"],
                     start_new_session=True,
