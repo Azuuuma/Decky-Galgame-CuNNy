@@ -50,14 +50,17 @@ Make sure Decky Loader is already installed on your SteamOS device
 
 # Known Issues
 
-- Some games may experience flickering when using upscaling
-- Causes the built-in performance monitor to report inaccurate FPS; please enable MangoHud=1 to view the accurate frame rate
-- WHITE ALBUM2 and older titles using the same Leaf / Aquaplus engine (DirectDraw 7 + WMV/WMA cutscenes):
-  - Known Issues: When upscaling is enabled in Gaming Mode with newer Proton 11 builds (such as GE-Proton11-12 and later, or proton-cachyos-11.0-20261005-slr and later), launching directly into fullscreen may result in a black screen freeze. Early GE-Proton11-1 to 11-3 builds launch with broken visuals, while Proton 8 builds (such as GE-Proton8-32) launch in fullscreen but have no audio during OP/ED movies. In addition, these titles typically require in-game fullscreen mode for upscaling to take effect
-  - Recommended Compatibility Layers: The following tested builds launch cleanly in fullscreen with working upscaling and OP/ED audio/video (a brief stutter at the very start of OP/ED playback before immediately recovering is normal):
-    - GE-Proton10-34
-    - proton-cachyos-10.0-sunset-slr
-    - proton-cachyos-11.0-20260703-slr or proton-cachyos-11.0-20260602-slr
+- Upscaling causes the built-in performance monitor to report inaccurate FPS; please enable MangoHud=1 to view the accurate frame rate
+- Some games may experience flickering or a black screen when using upscaling; please try different compatibility layer versions
+
+Example:
+WHITE ALBUM2 and older titles using the same Leaf / Aquaplus engine (DirectDraw 7 + WMV/WMA cutscenes)
+Launches normally in Desktop Mode, but when upscaling is enabled in Gaming Mode with newer Proton 11 compatibility layers, cold-launching directly in fullscreen may cause a black screen freeze
+It needs to start in windowed mode to launch properly, though upscaling does not work in windowed mode; you can launch in windowed mode and switch to fullscreen inside the game to make upscaling take effect,
+or use a specific compatibility layer
+Tested with GE-Proton10-34, proton-cachyos-10.0-sunset-slr, and proton-cachyos-11.0-20260703-slr: all launch normally with working upscaling; the only minor drawback is a brief audio pop right as OP/ED starts, while OP/ED playback itself is normal
+
+So if you run into issues with a specific Visual Novel, it is recommended to try different versions of compatibility layers, or simply play that game in Desktop Mode
 
 ---
 
