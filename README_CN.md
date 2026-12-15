@@ -52,6 +52,12 @@
 
 - 部分游戏使用超分后可能存在闪烁的问题
 - 会导致自带的性能监测帧数不准确，需要看正确帧数请把MangoHud=1打开
+- 《白色相簿2》（WHITE ALBUM2）及使用同款 Leaf / Aquaplus 引擎（DirectDraw 7 + WMV/WMA 过场动画）的旧作：
+  - 常见问题：在游戏模式下开启超分并使用较新的 Proton 11 兼容层（如 GE-Proton11-12 及之后版本、proton-cachyos-11.0-20261005-slr 及之后版本）时，游戏以全屏冷启动可能出现黑屏卡死；早期 GE-Proton11-1~11-3 虽可启动但画面显示异常；使用 Proton 8（如 GE-Proton8-32）虽可全屏启动但 OP/ED 动画无声音；另外此类游戏通常需要在游戏内开启全屏才能正常触发超分
+  - 推荐兼容层：建议使用以下实测可正常全屏启动、超分生效且 OP/ED 音画正常的兼容层（播放 OP/ED 开头可能会短暂卡顿一声并立即恢复，属正常现象）：
+    - GE-Proton10-34
+    - proton-cachyos-10.0-sunset-slr
+    - proton-cachyos-11.0-20260703-slr 或 proton-cachyos-11.0-20260602-slr
 
 ---
 
