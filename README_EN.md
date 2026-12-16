@@ -11,14 +11,31 @@ Through the Decky Loader plugin and a custom gamescope build with the CuNNy-4x16
 
 # Features
 
-- Read-Only Filesystem Friendly: All runtime files are installed in the user directory (~/.local/bin), requiring no unlocking of the read-only partition and remaining unaffected by SteamOS system updates
-- Gaming Mode and Non-Steam Game Support: The launch script automatically handles nested gamescope environment variables and xprop window tags, resolving black screen or missing audio issues for Non-Steam games in Gaming Mode
-- Minimized Flickering on Upscaled Output: Custom gamescope uses a 4-slot ring buffer for CuNNy textures alongside stable frame presentation settings to eliminate intermittent flickering in certain engines (a few titles may still exhibit issues)
-- Automatic Output Resolution Adaptation: Dynamically detects the active display resolution on launch (prioritizing external displays and automatically adapting to 1280x800 in handheld mode) with no manual script edits required
-- Full Library Detection & Remembered Selection: Scans local Steam libraries (internal storage and SD cards / external drives) as well as Non-Steam shortcuts with auto/manual refresh, and remembers your last selected game for quick fine-tuning
-- Built-in Detection for Common Visual Novel Engines and Graphics APIs: Automatically scans the game directory to identify the engine and DirectX version (DDraw / D3D8 / D3D9 / D3D11, etc.), recommending whether to enable PROTON_USE_WINED3D=1
-- In-Plugin Import, Cleanup & Unified Updates: No terminal commands needed. Import or uninstall the runtime package, clean up archives, and silently check for updates on panel open—with one-click sequential updates for both the CuNNy runtime and the Decky plugin
-- Safe Backup and Restore: Automatically backs up original game launch options for one-click restoration at any time
+- **Read-Only Filesystem Friendly**
+  - All runtime files are installed in the user directory (~/.local/bin), requiring no unlocking of the read-only partition and remaining unaffected by SteamOS system updates
+
+- **Gaming Mode and Non-Steam Game Support**
+  - The launch script automatically handles nested gamescope environment variables and xprop window tags, resolving black screen or missing audio issues for Non-Steam games in Gaming Mode
+
+- **Minimized Flickering on Upscaled Output**
+  - Custom gamescope uses a 4-slot ring buffer for CuNNy textures alongside stable frame presentation settings to eliminate intermittent flickering in certain engines (a few titles may still exhibit issues)
+
+- **Automatic Output Resolution Adaptation**
+  - Dynamically detects the active display resolution on launch (prioritizing external displays and automatically adapting to 1280x800 in handheld mode) with no manual script edits required
+
+- **Full Library Detection & Remembered Selection**
+  - Scans local Steam libraries (internal storage and SD cards / external drives) as well as Non-Steam shortcuts
+  - Supports auto and manual refresh, and remembers your last selected game for quick fine-tuning
+
+- **Built-in Detection for Common Visual Novel Engines and Graphics APIs**
+  - Automatically scans the game directory to identify the engine and DirectX version (DDraw / D3D8 / D3D9 / D3D11, etc.), recommending whether to enable PROTON_USE_WINED3D=1
+
+- **In-Plugin Import, Cleanup & Unified Updates**
+  - No terminal commands needed to import the runtime package, clean up archives, or uninstall files in Gaming Mode
+  - Silently checks for updates when the panel opens, with one-click sequential updates for both the CuNNy runtime and the Decky plugin
+
+- **Safe Backup and Restore**
+  - Automatically backs up original game launch options for one-click restoration at any time
 
 ---
 
@@ -26,38 +43,60 @@ Through the Decky Loader plugin and a custom gamescope build with the CuNNy-4x16
 
 Make sure Decky Loader is already installed on your SteamOS device
 
-1. Go to the [Releases](https://github.com/Azuuuma/Decky-Galgame-CuNNy/releases) page of this repository and download the following two files:
+1. Go to the [Releases](https://github.com/Azuuuma/Decky-Galgame-CuNNy/releases) page of this repository and download the following two files
    - Decky-Galgame-CuNNy.zip (Decky plugin)
    - CuNNy-4x16-NVL.tar.gz (Upscaling runtime package, ~2MB)
+
 2. Keep CuNNy-4x16-NVL.tar.gz in your ~/Downloads/ directory (do not extract it manually)
-3. Switch back to SteamOS Gaming Mode:
+
+3. Switch back to SteamOS Gaming Mode to install the plugin
    - Open Decky Settings and enable Developer Mode
    - Select Install Plugin from ZIP and choose Decky-Galgame-CuNNy.zip to install
-4. Open the CuNNy-4x16-NVL plugin in the Decky sidebar and click the Import CuNNy button at the top (if no archive is found in ~/Downloads, the same button switches to Download CuNNy so you can download and install it directly)
+
+4. Open the CuNNy-4x16-NVL plugin in the Decky sidebar and click the Import CuNNy button at the top
+   - If no archive is found in ~/Downloads, the same button switches to Download CuNNy so you can download and install it directly
+
 5. Once imported, you can click Delete Archive as prompted to free up space in your Downloads folder
 
 ---
 
 # Usage
 
-1. Select the Steam or Non-Steam game you want to configure in the plugin (if a newly downloaded game does not appear yet, click Refresh Game List at the top of the game picker; the plugin also remembers your last selected game)
-2. Choose the native resolution and frame rate of the game (most Visual Novels use 1280x720 or 1920x1080; you will need to check the game's actual resolution yourself, as selecting a mismatched resolution will prevent upscaling from taking effect. Most games run at 60 FPS, which is set by default; change it if you play a title that supports higher frame rates)
-3. Optionally enable Locale settings or MangoHud (only enable this if you want to view FPS and power metrics, as the built-in FPS counter becomes inaccurate when using the upscaling wrapper), and refer to the auto-detection result to decide whether to enable PROTON_USE_WINED3D=1
-4. Click Apply to write the launch options and start the game; to revert changes, click Restore
-5. To update later, use the Plugin Update section at the bottom (updates the CuNNy runtime first, then updates the plugin; a manual restart of the Steam client may be required for changes to take effect)
+1. **Select a Game**
+   - Select the Steam or Non-Steam game you want to configure in the plugin
+   - If a newly downloaded game does not appear yet, click Refresh Game List at the top of the game picker (the plugin remembers your last selected game)
+
+2. **Choose Native Resolution and Frame Rate**
+   - Most Visual Novels use 1280x720 or 1920x1080. You will need to check the game's actual resolution yourself, as selecting a mismatched resolution will prevent upscaling from taking effect
+   - Most games run at 60 FPS, which is set by default. Change it if you play a title that supports higher frame rates
+
+3. **Configure Optional Settings**
+   - Optionally enable Locale settings and MangoHud (only enable MangoHud if you want to view FPS and power metrics, as the built-in FPS counter becomes inaccurate when using the upscaling wrapper)
+   - Refer to the auto-detection result to decide whether to enable PROTON_USE_WINED3D=1
+
+4. **Apply and Restore**
+   - Click Apply to write the launch options and start the game
+   - Click Restore at any time to revert changes
+
+5. **Plugin Updates**
+   - Use the Plugin Update section at the bottom for one-click updates (updates the CuNNy runtime first, then updates the plugin. A manual restart of the Steam client may be required for changes to take effect)
 
 ---
 
 # Known Issues
 
-- Upscaling causes the built-in performance monitor to report inaccurate FPS; please enable MangoHud=1 to view the accurate frame rate
-- Some games may experience flickering or a black screen when using upscaling; please try different compatibility layer versions
+- **Inaccurate Built-in FPS Counter**
+  - Upscaling causes the built-in performance monitor to report inaccurate FPS. Please enable MangoHud=1 to view the accurate frame rate
 
-Example:  
+- **Flickering or Black Screen in Some Games**
+  - Some games may experience flickering or a black screen when using upscaling. Please try different compatibility layer versions
+
+**Example**  
 WHITE ALBUM2 and older titles using the same Leaf / Aquaplus engine (DirectDraw 7 + WMV/WMA cutscenes)  
-Launches normally in Desktop Mode, but when cold-launching directly in fullscreen in Gaming Mode with newer Proton 11 compatibility layers, it may cause a black screen freeze and requires windowed mode to launch properly; however, upscaling does not work in windowed mode, so you can launch in windowed mode and switch to fullscreen inside the game to make upscaling take effect, or use a specific compatibility layer
+Launches normally in Desktop Mode, but when cold-launching directly in fullscreen in Gaming Mode with newer Proton 11 compatibility layers, it may cause a black screen freeze and requires windowed mode to launch properly  
+However, upscaling does not work in windowed mode, so you can launch in windowed mode and switch to fullscreen inside the game to make upscaling take effect, or use a specific compatibility layer
 
-Tested with GE-Proton10-34, proton-cachyos-10.0-sunset-slr, and proton-cachyos-11.0-20260703-slr: all launch normally with working upscaling; the only minor drawback is a brief audio pop right as OP/ED starts, while OP/ED playback itself is normal
+Tested with GE-Proton10-34, proton-cachyos-10.0-sunset-slr, and proton-cachyos-11.0-20260703-slr, all of which launch normally with working upscaling. The only minor drawback is a brief audio pop right as OP/ED starts, while OP/ED playback itself is normal
 
 So if you run into issues with a specific Visual Novel, it is recommended to try different versions of compatibility layers, or simply play that game in Desktop Mode
 
@@ -65,8 +104,11 @@ So if you run into issues with a specific Visual Novel, it is recommended to try
 
 # Uninstallation
 
-- Remove Upscaling Runtime Files: Click Delete CuNNy in the plugin (click twice to confirm) to completely remove the injected runtime files under ~/.local/bin/
-- Remove Plugin: Uninstall Decky-Galgame-CuNNy from the Decky Loader plugin management list
+- **Remove Upscaling Runtime Files**
+  - Click Delete CuNNy in the plugin (click twice to confirm) to completely remove the injected runtime files under ~/.local/bin/
+
+- **Remove Plugin**
+  - Uninstall Decky-Galgame-CuNNy from the Decky Loader plugin management list
 
 ---
 
@@ -81,7 +123,7 @@ So if you run into issues with a specific Visual Novel, it is recommended to try
 
 This repository follows the GPL-3.0 open-source license as well as the licenses of upstream projects, providing both prebuilt runtime packages and documentation
 
-Thanks to the following open-source projects:
+Thanks to the following open-source projects
 - [Gamescope](https://github.com/ValveSoftware/gamescope)
 - [Gamescope PR #2072](https://github.com/ValveSoftware/gamescope/pull/2072)
 - [CuNNy](https://github.com/funnyplanter/CuNNy)
