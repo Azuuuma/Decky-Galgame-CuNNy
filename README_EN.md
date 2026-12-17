@@ -7,8 +7,6 @@ Magpie-like super-resolution on SteamOS, making it easy to enable upscaling when
 
 Through the Decky Loader plugin and a custom gamescope build with built-in CuNNy NVL shaders (`4x16-NVL`, `8x32-NVL`, and `Fast-NVL`, selectable at the top of the home panel), low-resolution Visual Novels (720p / 1080p) are upscaled in real time and automatically adapted to your current display resolution (supporting 4K / 2K / 1080p external monitors and Steam Deck)
 
----
-
 # Features
 
 - **Read-Only Filesystem Friendly**
@@ -37,8 +35,6 @@ Through the Decky Loader plugin and a custom gamescope build with built-in CuNNy
 - **Safe Backup and Restore**
   - Automatically backs up original game launch options for one-click restoration at any time
 
----
-
 # Installation
 
 Make sure Decky Loader is already installed on your SteamOS device
@@ -51,8 +47,6 @@ Make sure Decky Loader is already installed on your SteamOS device
    - Select Install Plugin from ZIP and choose Decky-Galgame-CuNNy.zip to install
 
 3. Open the Galgame-CuNNy plugin in the Decky sidebar — it is ready to use immediately with no extra import or download steps
-
----
 
 # Usage
 
@@ -77,8 +71,6 @@ Make sure Decky Loader is already installed on your SteamOS device
 5. **Plugin Updates**
    - Use the Plugin Update section at the bottom for one-click plugin updates (a manual restart of the Steam client may be required for changes to take effect)
 
----
-
 # Known Issues
 
 - **Inaccurate Built-in FPS Counter**
@@ -96,21 +88,15 @@ Tested with GE-Proton10-34, proton-cachyos-10.0-sunset-slr, and proton-cachyos-1
 
 So if you run into issues with a specific Visual Novel, it is recommended to try different versions of compatibility layers, or simply play that game in Desktop Mode
 
----
-
 # Uninstallation
 
 - Click Restore All before uninstalling to cleanly revert all games configured with this plugin
 - Uninstall Galgame-CuNNy from the Decky Loader plugin management list (the bundled upscaling runtime files are removed along with the plugin)
 
----
-
 # Compatibility Notes
 
 - The prebuilt `bin/gamescope-cunny` bundled in the plugin is compiled for recent versions of SteamOS and runs directly on the same or similar SteamOS versions without local compilation
 - If a future major SteamOS update breaks underlying system shared library compatibility, refer to the upstream source code to recompile and replace `bin/gamescope-cunny` inside the plugin directory
-
----
 
 # License and Credits
 

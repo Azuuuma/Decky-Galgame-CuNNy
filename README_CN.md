@@ -7,8 +7,6 @@
 
 通过 Decky Loader 插件与定制版 gamescope 挂载 CuNNy NVL 系列着色器（内置 `4x16-NVL`、`8x32-NVL`、`Fast-NVL` 三个模型，可在首页顶部自由切换），将低分辨率 Galgame（720p / 1080p）实时超分并自动适配当前显示器分辨率输出（支持 4K / 2K / 1080p 外接显示器及 Steam Deck）
 
----
-
 # 特性
 
 - **不破坏 SteamOS 只读系统**
@@ -37,8 +35,6 @@
 - **安全备份与还原**
   - 自动备份游戏原有的启动项，随时可一键还原
 
----
-
 # 安装方式
 
 请先确保你的 SteamOS 已安装 Decky Loader
@@ -51,8 +47,6 @@
    - 选择从 ZIP 安装插件（Install Plugin from ZIP），选中 Decky-Galgame-CuNNy.zip 完成安装
 
 3. 安装完成后，直接在 Decky 侧边栏打开 Galgame-CuNNy 插件即可使用，无需再手动导入或下载 CuNNy
-
----
 
 # 使用方法
 
@@ -77,8 +71,6 @@
 5. **插件更新**
    - 后续如需升级，可在底部的「插件更新」区域直接一键更新插件（可能需要手动重启 Steam 客户端才能生效）
 
----
-
 # 已知问题
 
 - **自带性能监测帧数不准确**
@@ -96,21 +88,15 @@ WHITE ALBUM2 及使用同款 Leaf / Aquaplus 引擎（DirectDraw 7 + WMV/WMA 过
 
 所以如果你遇到某一款 Galgame 出问题了，建议多尝试不同版本的兼容层，或者干脆就在桌面模式玩这款游戏了
 
----
-
 # 卸载
 
 - 在卸载前建议先点击「全部还原」，一键恢复所有使用本插件配置过的游戏启动项
 - 在 Decky Loader 插件管理列表中卸载 Galgame-CuNNy 即可（内置超分运行文件会随插件一并移除）
 
----
-
 # 兼容性说明
 
 - 插件内预编译的 `bin/gamescope-cunny` 面向较新版本的 SteamOS 构建，同版本或相近版本的 SteamOS 可直接运行，无需本地编译
 - 若未来 SteamOS 大版本更新导致底层系统动态库不兼容，可参考上游源码重新编译替换插件目录中的 `bin/gamescope-cunny`
-
----
 
 # 开源协议与致谢
 
