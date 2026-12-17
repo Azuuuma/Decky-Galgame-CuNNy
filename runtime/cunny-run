@@ -8,6 +8,90 @@ W_IN="$1"
 H_IN="$2"
 shift 2
 
+SCRIPT_PATH="${BASH_SOURCE[0]}"
+if command -v readlink >/dev/null 2>&1; then
+  RESOLVED_PATH="$(readlink -f -- "$SCRIPT_PATH" 2>/dev/null || true)"
+  [ -n "$RESOLVED_PATH" ] && SCRIPT_PATH="$RESOLVED_PATH"
+fi
+SCRIPT_DIR="$(cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd)"
+GAMESCOPE_BIN="${SCRIPT_DIR}/gamescope-cunny"
+
+if [ ! -x "$GAMESCOPE_BIN" ]; then
+  echo "Error: gamescope-cunny not found or not executable at $GAMESCOPE_BIN" >&2
+  exit 1
+fi
+
+# Global shader model: read from plugin settings.json first, falling back to CUNNY_MODEL env var
+PLUGIN_ROOT="$(dirname -- "$SCRIPT_DIR")"
+PLUGIN_FOLDER="$(basename -- "$PLUGIN_ROOT")"
+INFERRED_DECKY_HOME="$(dirname -- "$(dirname -- "$PLUGIN_ROOT")")"
+DECKY_BASE="${DECKY_HOME:-${HOME}/homebrew}"
+
+SETTINGS_MODEL=""
+SETTINGS_FILE_USED=""
+if command -v python3 >/dev/null 2>&1; then
+  SETTINGS_INFO="$(python3 - \
+    "${INFERRED_DECKY_HOME}/settings/${PLUGIN_FOLDER}/settings.json" \
+    "${DECKY_BASE}/settings/${PLUGIN_FOLDER}/settings.json" \
+    "${INFERRED_DECKY_HOME}/settings/Decky-Galgame-CuNNy/settings.json" \
+    "${DECKY_BASE}/settings/Decky-Galgame-CuNNy/settings.json" \
+    "${INFERRED_DECKY_HOME}/settings/Galgame-CuNNy/settings.json" \
+    "${DECKY_BASE}/settings/Galgame-CuNNy/settings.json" << 'PY_MODEL'
+import json, os, sys
+seen = set()
+for p in sys.argv[1:]:
+    ap = os.path.abspath(p)
+    if ap in seen:
+        continue
+    seen.add(ap)
+    if not os.path.isfile(ap):
+        continue
+    try:
+        with open(ap, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        m = (data.get("defaults") or {}).get("model")
+        model = m.strip() if isinstance(m, str) else ""
+        print(f"{model}\t{ap}")
+        break
+    except Exception:
+        pass
+PY_MODEL
+)"
+  if [ -n "$SETTINGS_INFO" ]; then
+    SETTINGS_MODEL="${SETTINGS_INFO%%$'\t'*}"
+    SETTINGS_FILE_USED="${SETTINGS_INFO#*$'\t'}"
+  fi
+fi
+
+if [ -n "${CUNNY_MODEL_FORCE:-}" ]; then
+  MODEL_RAW="$CUNNY_MODEL_FORCE"
+  MODEL_SOURCE="force"
+elif [ -n "$SETTINGS_MODEL" ]; then
+  MODEL_RAW="$SETTINGS_MODEL"
+  MODEL_SOURCE="settings"
+elif [ -n "${CUNNY_MODEL:-}" ]; then
+  MODEL_RAW="$CUNNY_MODEL"
+  MODEL_SOURCE="env"
+else
+  MODEL_RAW="4x16-NVL"
+  MODEL_SOURCE="fallback"
+fi
+MODEL_KEY="$(printf '%s' "$MODEL_RAW" | tr '[:upper:]' '[:lower:]')"
+case "$MODEL_KEY" in
+  8x32-nvl|8x32|cunny-8x32-nvl)
+    MODEL_LABEL="8x32-NVL"
+    FILTER_NAME="cunny-8x32-nvl"
+    ;;
+  fast-nvl|fast|cunny-fast-nvl)
+    MODEL_LABEL="Fast-NVL"
+    FILTER_NAME="cunny-fast-nvl"
+    ;;
+  *)
+    MODEL_LABEL="4x16-NVL"
+    FILTER_NAME="cunny-4x16-nvl"
+    ;;
+esac
+
 # Optional FPS cap via CUNNY_FPS environment variable (unset defaults to 60; 0 = unlimited)
 FPS_LIMIT="60"
 if [ "${CUNNY_FPS+x}" = "x" ]; then
@@ -98,19 +182,19 @@ W_OUT=${W_OUT:-1920}
 H_OUT=${H_OUT:-1080}
 
 if pgrep -x plasmashell >/dev/null 2>&1 || [ "${XDG_CURRENT_DESKTOP:-}" = "KDE" ]; then
-  echo "MODE=desktop AUTO_OUT=${W_OUT}x${H_OUT} FPS=${FPS_LIMIT:-unlimited} SESSION=${XDG_SESSION_TYPE:-unknown} WAYLAND=${WAYLAND_DISPLAY:-none}" > /tmp/cunny-run.log
+  echo "MODE=desktop MODEL=${MODEL_LABEL} FILTER=${FILTER_NAME} MODEL_SOURCE=${MODEL_SOURCE} SETTINGS_FILE=${SETTINGS_FILE_USED:-none} AUTO_OUT=${W_OUT}x${H_OUT} FPS=${FPS_LIMIT:-unlimited} SESSION=${XDG_SESSION_TYPE:-unknown} WAYLAND=${WAYLAND_DISPLAY:-none}" > /tmp/cunny-run.log
   if [ -n "${WAYLAND_DISPLAY:-}" ]; then
     exec env LD_PRELOAD="" RADV_DEBUG=syncshaders ENABLE_GAMESCOPE_WSI=0 \
       MESA_VK_WSI_PRESENT_MODE=fifo vblank_mode=3 \
       ${FPS_ENV[@]+"${FPS_ENV[@]}"} \
-      "$HOME/.local/bin/gamescope-cunny" -w "$W_IN" -h "$H_IN" -W "$W_OUT" -H "$H_OUT" ${FPS_ARGS[@]+"${FPS_ARGS[@]}"} -f \
-      --force-composition --disable-color-management --backend wayland --filter anime4k -- "$@" 2> /tmp/cunny-run-err.log
+      "$GAMESCOPE_BIN" -w "$W_IN" -h "$H_IN" -W "$W_OUT" -H "$H_OUT" ${FPS_ARGS[@]+"${FPS_ARGS[@]}"} -f \
+      --force-composition --disable-color-management --backend wayland --filter "$FILTER_NAME" -- "$@" 2> /tmp/cunny-run-err.log
   else
     exec env LD_PRELOAD="" RADV_DEBUG=syncshaders ENABLE_GAMESCOPE_WSI=0 SDL_VIDEODRIVER=x11 \
       MESA_VK_WSI_PRESENT_MODE=fifo vblank_mode=3 \
       ${FPS_ENV[@]+"${FPS_ENV[@]}"} \
-      "$HOME/.local/bin/gamescope-cunny" -w "$W_IN" -h "$H_IN" -W "$W_OUT" -H "$H_OUT" ${FPS_ARGS[@]+"${FPS_ARGS[@]}"} -f \
-      --force-composition --disable-color-management --backend sdl --filter anime4k -- "$@" 2> /tmp/cunny-run-err.log
+      "$GAMESCOPE_BIN" -w "$W_IN" -h "$H_IN" -W "$W_OUT" -H "$H_OUT" ${FPS_ARGS[@]+"${FPS_ARGS[@]}"} -f \
+      --force-composition --disable-color-management --backend sdl --filter "$FILTER_NAME" -- "$@" 2> /tmp/cunny-run-err.log
   fi
 fi
 
@@ -124,7 +208,7 @@ if [ "$APPID" = "0" ] || [ -z "$APPID" ] || [ "$APPID" -ge 2147483648 ] 2>/dev/n
 fi
 
 {
-  echo "MODE=gamemode AUTO_OUT=${W_OUT}x${H_OUT} FPS=${FPS_LIMIT:-unlimited} DISPLAY=${DISPLAY:-} SteamAppId=${SteamAppId:-} SteamGameId=${SteamGameId:-} IS_NON_STEAM=$IS_NON_STEAM INIT_APPID=$APPID"
+  echo "MODE=gamemode MODEL=${MODEL_LABEL} FILTER=${FILTER_NAME} MODEL_SOURCE=${MODEL_SOURCE} SETTINGS_FILE=${SETTINGS_FILE_USED:-none} AUTO_OUT=${W_OUT}x${H_OUT} FPS=${FPS_LIMIT:-unlimited} DISPLAY=${DISPLAY:-} SteamAppId=${SteamAppId:-} SteamGameId=${SteamGameId:-} IS_NON_STEAM=$IS_NON_STEAM INIT_APPID=$APPID"
   xprop -d :0 -root GAMESCOPECTRL_BASELAYER_APPID 2>&1
 } > /tmp/cunny-run.log
 
@@ -155,5 +239,5 @@ fi
 exec env RADV_DEBUG=syncshaders ENABLE_GAMESCOPE_WSI=0 SDL_VIDEODRIVER=x11 \
   MESA_VK_WSI_PRESENT_MODE=fifo vblank_mode=3 \
   ${FPS_ENV[@]+"${FPS_ENV[@]}"} \
-  "$HOME/.local/bin/gamescope-cunny" -w "$W_IN" -h "$H_IN" -W "$W_OUT" -H "$H_OUT" ${FPS_ARGS[@]+"${FPS_ARGS[@]}"} -f \
-  --force-composition --disable-color-management --backend sdl --filter anime4k -- "$@" 2> /tmp/cunny-run-err.log
+  "$GAMESCOPE_BIN" -w "$W_IN" -h "$H_IN" -W "$W_OUT" -H "$H_OUT" ${FPS_ARGS[@]+"${FPS_ARGS[@]}"} -f \
+  --force-composition --disable-color-management --backend sdl --filter "$FILTER_NAME" -- "$@" 2> /tmp/cunny-run-err.log

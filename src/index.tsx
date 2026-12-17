@@ -15,25 +15,22 @@ import {
   checkCunnyEnv,
   checkPluginUpdate,
   clearBackup,
-  deleteArchive,
+  clearBackups,
   detectGameEngine,
-  downloadAndInstallCunny,
+  getAllBackups,
   getBackup,
   getInstalledGames,
   getPluginVersion,
-  installCunny,
   loadSettings,
   notify,
   reloadPlugin,
   saveBackup,
   saveSettings,
-  uninstallCunny,
-  updateCunnyRuntime,
   updatePlugin,
 } from "./api";
 import { PickerField } from "./components/PickerField";
 import { PickerView } from "./components/PickerView";
-import type { PickerViewItem } from "./components/PickerView";
+import type { PickerViewFooterLink, PickerViewItem } from "./components/PickerView";
 import {
   AUTO_CHECK_COOLDOWN_MS,
   CUSTOM_RES_VALUE,
@@ -45,6 +42,7 @@ import {
   PRESET_RESOLUTIONS,
   PRESET_RES_VALUES,
   ROUTE_PATH,
+  SHADER_MODELS,
 } from "./constants";
 import { TRANSLATIONS, detectInitialLang, normalizeSteamLang } from "./i18n";
 import type { TranslationDict } from "./i18n";
@@ -55,6 +53,7 @@ import {
   isValidResolution,
   loadInstalledAppsFromStore,
   mergeWithBackendApps,
+  normalizeShaderModel,
   parseCunnyOptions,
   patchLibraryContextMenu,
 } from "./steam";
@@ -62,7 +61,6 @@ import type {
   ActivePicker,
   DefaultPrefs,
   EngineDetectResult,
-  PendingArchive,
   PersistedSettings,
   PickerOption,
   PluginUpdateInfo,
@@ -73,21 +71,19 @@ import type {
 // Module-level cache to avoid UI reset flicker when reopening QAM
 let cachedSettings: PersistedSettings = {
   ...FALLBACK_SETTINGS,
+  nonGameAppIds: [...FALLBACK_SETTINGS.nonGameAppIds],
   defaults: { ...FALLBACK_SETTINGS.defaults },
 };
+const NON_GAME_FOOTER_KEY = "__non_game_apps_menu__";
 let routeTargetAppId: number | null = null;
+let cachedCunnyInstalled = true;
+let cachedCunnyPath = "";
 let cachedUpdateInfo: PluginUpdateInfo | null = null;
 let lastAutoCheckAt = 0;
 let lastAutoNotifiedVersion = "";
 
 function formatUpdateBanner(info: PluginUpdateInfo, t: TranslationDict): string {
-  const targetLabel =
-    info.hasCunnyUpdate && info.hasPluginUpdate
-      ? t.updateTagBoth
-      : info.hasCunnyUpdate
-      ? t.updateTagCunny
-      : t.updateTagPlugin;
-  return `${t.updateAvailable}: v${info.latestVersion} (${targetLabel})`;
+  return `${t.updateAvailable}: v${info.latestVersion}`;
 }
 
 interface ContentProps {
@@ -97,16 +93,18 @@ interface ContentProps {
 function Content({ lockedAppId }: ContentProps) {
   const [uiLang, setUiLang] = useState<UiLang>(detectInitialLang);
   const [activePicker, setActivePicker] = useState<ActivePicker>(null);
+  const [pickerInitialFocusKey, setPickerInitialFocusKey] = useState<string | null>(null);
   const lastPickerRef = useRef<string | null>(null);
   const pickerRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   useEffect(() => {
     if (activePicker !== null) {
+      setConfirmRestoreAll(false);
       lastPickerRef.current = activePicker;
       return;
     }
     if (lastPickerRef.current) {
-      const target = lastPickerRef.current;
+      const target = lastPickerRef.current === "nonGame" ? "game" : lastPickerRef.current;
       lastPickerRef.current = null;
       const timer = setTimeout(() => {
         const box = pickerRefs.current[target];
@@ -126,12 +124,14 @@ function Content({ lockedAppId }: ContentProps) {
 
   const [settingsLoaded, setSettingsLoaded] = useState<boolean>(false);
   const [installedApps, setInstalledApps] = useState<SimpleApp[]>([]);
+  const [nonGameAppIds, setNonGameAppIds] = useState<number[]>(cachedSettings.nonGameAppIds);
   const [selectedAppId, setSelectedAppId] = useState<number | null>(
     lockedAppId ?? cachedSettings.selectedAppId
   );
   const [currentCmd, setCurrentCmd] = useState<string>("");
 
   const [defaults, setDefaults] = useState<DefaultPrefs>(cachedSettings.defaults);
+  const [shaderModel, setShaderModel] = useState<string>(cachedSettings.defaults.model);
   const [resolution, setResolution] = useState<string>(cachedSettings.defaults.resolution);
   const [isCustomRes, setIsCustomRes] = useState<boolean>(
     !PRESET_RES_VALUES.has(cachedSettings.defaults.resolution)
@@ -152,15 +152,11 @@ function Content({ lockedAppId }: ContentProps) {
   const [useWineD3D, setUseWineD3D] = useState<boolean>(cachedSettings.defaults.useWineD3D);
 
   const [engineInfo, setEngineInfo] = useState<EngineDetectResult | null>(null);
-  const [cunnyInstalled, setCunnyInstalled] = useState<boolean>(true);
-  const [injecting, setInjecting] = useState<boolean>(false);
-  const [downloadingCunny, setDownloadingCunny] = useState<boolean>(false);
-  const [needDownloadCunny, setNeedDownloadCunny] = useState<boolean>(false);
-  const [injectMsg, setInjectMsg] = useState<string>("");
-  const [pendingArchive, setPendingArchive] = useState<PendingArchive | null>(null);
-  const [confirmUninstall, setConfirmUninstall] = useState<boolean>(false);
-  const [uninstalling, setUninstalling] = useState<boolean>(false);
+  const [cunnyInstalled, setCunnyInstalled] = useState<boolean>(cachedCunnyInstalled);
+  const [cunnyPath, setCunnyPath] = useState<string>(cachedCunnyPath);
   const [refreshingGames, setRefreshingGames] = useState<boolean>(false);
+  const [confirmRestoreAll, setConfirmRestoreAll] = useState<boolean>(false);
+  const [restoringAll, setRestoringAll] = useState<boolean>(false);
   const [pluginVersion, setPluginVersion] = useState<string>("");
   const [checkingUpdate, setCheckingUpdate] = useState<boolean>(false);
   const [updatingPlugin, setUpdatingPlugin] = useState<boolean>(false);
@@ -176,6 +172,10 @@ function Content({ lockedAppId }: ContentProps) {
 
   const defaultsRef = useRef<DefaultPrefs>(defaults);
   defaultsRef.current = defaults;
+  const nonGameAppIdsRef = useRef<number[]>(nonGameAppIds);
+  nonGameAppIdsRef.current = nonGameAppIds;
+  const selectedAppIdRef = useRef<number | null>(selectedAppId);
+  selectedAppIdRef.current = selectedAppId;
 
   const applyRes = useCallback((val: string) => {
     const normalized = val.trim().replace(/\s+/g, " ");
@@ -195,9 +195,15 @@ function Content({ lockedAppId }: ContentProps) {
   const refreshCunnyEnv = useCallback(() => {
     checkCunnyEnv()
       .then((res) => {
-        setCunnyInstalled(Boolean(res?.cunny_run && res?.gamescope_bin));
+        const path = res?.cunny_path || "";
+        const ready = Boolean(res?.cunny_run && res?.gamescope_bin && path);
+        cachedCunnyPath = path;
+        cachedCunnyInstalled = ready;
+        setCunnyPath(path);
+        setCunnyInstalled(ready);
       })
       .catch(() => {
+        cachedCunnyInstalled = false;
         setCunnyInstalled(false);
       });
   }, []);
@@ -216,21 +222,35 @@ function Content({ lockedAppId }: ContentProps) {
       .then((saved) => {
         if (cancelled || !saved) return;
         const savedAppId = typeof saved.selectedAppId === "number" ? saved.selectedAppId : null;
+        const savedNonGameIds = Array.isArray(saved.nonGameAppIds)
+          ? Array.from(
+              new Set(
+                saved.nonGameAppIds.filter(
+                  (id): id is number => typeof id === "number" && Number.isFinite(id)
+                )
+              )
+            )
+          : [];
         const merged: PersistedSettings = {
           selectedAppId: savedAppId,
+          nonGameAppIds: savedNonGameIds,
           defaults: {
             ...FALLBACK_SETTINGS.defaults,
             ...(saved.defaults || {}),
+            model: normalizeShaderModel(saved.defaults?.model),
           },
         };
         cachedSettings = merged;
+        nonGameAppIdsRef.current = savedNonGameIds;
+        setNonGameAppIds(savedNonGameIds);
         setDefaults(merged.defaults);
+        setShaderModel(merged.defaults.model);
         applyRes(merged.defaults.resolution);
         setLang(merged.defaults.lang);
         setFpsLimit(merged.defaults.fpsLimit);
         setUseMangoHud(merged.defaults.useMangoHud);
         setUseWineD3D(merged.defaults.useWineD3D);
-        if (lockedAppId == null && merged.selectedAppId != null) {
+        if (lockedAppId == null) {
           setSelectedAppId(merged.selectedAppId);
         }
       })
@@ -286,129 +306,12 @@ function Content({ lockedAppId }: ContentProps) {
     }
   }, []);
 
-  const syncUpdateStateAfterCunnyInstall = useCallback(() => {
-    setUpdateInfo((prev) => {
-      if (!prev) return null;
-      if (!prev.hasPluginUpdate) {
-        cachedUpdateInfo = null;
-        setUpdateMsg("");
-        return null;
-      }
-      const next: PluginUpdateInfo = {
-        ...prev,
-        cunnyInstalled: true,
-        hasCunnyUpdate: false,
-        hasUpdate: true,
-      };
-      cachedUpdateInfo = next;
-      setUpdateMsg(formatUpdateBanner(next, tRef.current));
-      return next;
-    });
-    checkPluginUpdate()
-      .then((res) => {
-        if (res?.currentVersion) setPluginVersion(res.currentVersion);
-        if (res?.ok && res.hasUpdate) {
-          cachedUpdateInfo = res;
-          setUpdateInfo(res);
-          setUpdateMsg(formatUpdateBanner(res, tRef.current));
-        } else if (res?.ok && !res.hasUpdate) {
-          cachedUpdateInfo = null;
-          setUpdateInfo(null);
-          setUpdateMsg("");
-        }
-      })
-      .catch(() => {});
-  }, []);
-
-  const handleInjectCunny = async () => {
-    if (injecting || downloadingCunny) return;
-    setInjecting(true);
-    setInjectMsg("");
-    try {
-      const res = await installCunny();
-      if (res?.ok) {
-        setCunnyInstalled(true);
-        setNeedDownloadCunny(false);
-        setConfirmUninstall(false);
-        syncUpdateStateAfterCunnyInstall();
-        if (res.archivePath) {
-          setPendingArchive({ path: res.archivePath, name: res.archiveName });
-        }
-      } else if (res?.missingArchive || /no\s+cunny.*archive\s+found/i.test(res?.error || "")) {
-        setNeedDownloadCunny(true);
-        setInjectMsg(t.missingArchiveHint);
-      } else {
-        setNeedDownloadCunny(false);
-        setInjectMsg(res?.error || "Failed");
-      }
-    } catch (e) {
-      setNeedDownloadCunny(false);
-      setInjectMsg(String(e));
-    } finally {
-      setInjecting(false);
-    }
-  };
-
-  const handleDownloadCunny = async () => {
-    if (injecting || downloadingCunny) return;
-    setDownloadingCunny(true);
-    setInjectMsg(t.downloadingCunny);
-    try {
-      const res = await downloadAndInstallCunny();
-      if (res?.ok) {
-        setCunnyInstalled(true);
-        setNeedDownloadCunny(false);
-        setConfirmUninstall(false);
-        setPendingArchive(null);
-        setInjectMsg("");
-        syncUpdateStateAfterCunnyInstall();
-        notify({ title: PLUGIN_NAME, body: t.downloadCunnyDone });
-      } else {
-        const errMsg = `${t.downloadCunnyFailed}: ${res?.error || "Unknown error"}`;
-        setInjectMsg(errMsg);
-        notify({ title: t.downloadCunnyFailed, body: res?.error || "" });
-      }
-    } catch (e) {
-      const errMsg = `${t.downloadCunnyFailed}: ${String(e)}`;
-      setInjectMsg(errMsg);
-      notify({ title: t.downloadCunnyFailed, body: String(e) });
-    } finally {
-      setDownloadingCunny(false);
-    }
-  };
-
-  const handleDeleteArchive = async () => {
-    if (!pendingArchive) return;
-    await deleteArchive(pendingArchive.path).catch(() => null);
-    setPendingArchive(null);
-  };
-
-  const handleUninstallCunny = async () => {
-    if (uninstalling) return;
-    if (!confirmUninstall) {
-      setConfirmUninstall(true);
-      return;
-    }
-    setUninstalling(true);
-    try {
-      const res = await uninstallCunny();
-      if (res?.ok) {
-        setCunnyInstalled(false);
-        setNeedDownloadCunny(false);
-        setPendingArchive(null);
-        setInjectMsg(t.uninstallDone);
-      }
-    } finally {
-      setUninstalling(false);
-      setConfirmUninstall(false);
-    }
-  };
-
-  const persistSelectedApp = useCallback(
-    (appid: number) => {
+  const persistSettings = useCallback(
+    (nextSelectedAppId: number | null, nextNonGameAppIds: number[]) => {
       if (lockedAppId != null) return;
       const next: PersistedSettings = {
-        selectedAppId: appid,
+        selectedAppId: nextSelectedAppId,
+        nonGameAppIds: [...nextNonGameAppIds],
         defaults: { ...defaultsRef.current },
       };
       cachedSettings = next;
@@ -417,9 +320,71 @@ function Content({ lockedAppId }: ContentProps) {
     [lockedAppId]
   );
 
+  const persistDefaultModel = useCallback(
+    (nextModel: string) => {
+      const nextDefaults: DefaultPrefs = { ...defaultsRef.current, model: nextModel };
+      defaultsRef.current = nextDefaults;
+      setDefaults(nextDefaults);
+      const next: PersistedSettings = {
+        selectedAppId: lockedAppId != null ? cachedSettings.selectedAppId : selectedAppIdRef.current,
+        nonGameAppIds: [...nonGameAppIdsRef.current],
+        defaults: nextDefaults,
+      };
+      cachedSettings = next;
+      saveSettings(next).catch(() => {});
+    },
+    [lockedAppId]
+  );
+
+  const persistSelectedApp = useCallback(
+    (appid: number) => {
+      persistSettings(appid, nonGameAppIdsRef.current);
+    },
+    [persistSettings]
+  );
+
+  const moveAppToNonGame = useCallback(
+    (app: SimpleApp) => {
+      if (nonGameAppIdsRef.current.includes(app.appid)) return;
+      const nextNonGames = [...nonGameAppIdsRef.current, app.appid];
+      nonGameAppIdsRef.current = nextNonGames;
+      setNonGameAppIds(nextNonGames);
+
+      let nextSelected = selectedAppIdRef.current;
+      if (lockedAppId == null && nextSelected === app.appid) {
+        const nextSet = new Set(nextNonGames);
+        const fallbackGame = installedApps.find((a) => !nextSet.has(a.appid));
+        if (fallbackGame) {
+          nextSelected = fallbackGame.appid;
+          setSelectedAppId(nextSelected);
+        }
+      }
+      persistSettings(nextSelected, nextNonGames);
+      notify({ title: tRef.current.movedToNonGame, body: app.display_name });
+    },
+    [installedApps, lockedAppId, persistSettings]
+  );
+
+  const moveAppToGames = useCallback(
+    (app: SimpleApp) => {
+      if (!nonGameAppIdsRef.current.includes(app.appid)) return;
+      const nextNonGames = nonGameAppIdsRef.current.filter((id) => id !== app.appid);
+      nonGameAppIdsRef.current = nextNonGames;
+      setNonGameAppIds(nextNonGames);
+      persistSettings(selectedAppIdRef.current, nextNonGames);
+      notify({ title: tRef.current.movedToGames, body: app.display_name });
+    },
+    [persistSettings]
+  );
+
   const refreshInstalledApps = useCallback(async () => {
     if (lockedAppId != null) return;
     setRefreshingGames(true);
+    const pickDefaultApp = (list: SimpleApp[]) => {
+      const nonGameSetNow = new Set(nonGameAppIdsRef.current);
+      const firstGame = list.find((a) => !nonGameSetNow.has(a.appid));
+      return (firstGame ?? list[0])?.appid ?? null;
+    };
     const storeApps = loadInstalledAppsFromStore();
     if (storeApps.length > 0) {
       setInstalledApps(storeApps);
@@ -429,7 +394,7 @@ function Content({ lockedAppId }: ContentProps) {
           return preferred;
         }
         if (preferred != null) return preferred;
-        return storeApps[0]?.appid ?? null;
+        return pickDefaultApp(storeApps);
       });
     }
     try {
@@ -444,7 +409,7 @@ function Content({ lockedAppId }: ContentProps) {
         if (preferred != null && merged.some((a) => a.appid === preferred)) {
           return preferred;
         }
-        return merged[0]?.appid ?? null;
+        return pickDefaultApp(merged);
       });
     } catch {
       if (storeApps.length === 0) {
@@ -455,7 +420,7 @@ function Content({ lockedAppId }: ContentProps) {
           if (preferred != null && storeApps.some((a) => a.appid === preferred)) {
             return preferred;
           }
-          return storeApps[0]?.appid ?? null;
+          return pickDefaultApp(storeApps);
         });
       }
     } finally {
@@ -590,67 +555,32 @@ function Content({ lockedAppId }: ContentProps) {
 
   const handleUpdatePlugin = async () => {
     if (updatingPlugin || !updateInfo?.hasUpdate) return;
-    const needCunny = Boolean(updateInfo.hasCunnyUpdate);
-    const needPlugin = Boolean(updateInfo.hasPluginUpdate);
-
-    if (needCunny && !updateInfo.cunnyDownloadUrl) {
-      setUpdateMsg(t.cunnyUpdateFailed);
-      notify({ title: t.updateFailed, body: t.cunnyUpdateFailed });
-      return;
-    }
-    if (needPlugin && !updateInfo.downloadUrl) {
+    if (!updateInfo.downloadUrl) {
       setUpdateMsg(t.updateNoAsset);
       notify({ title: t.updateFailed, body: t.updateNoAsset });
       return;
     }
 
     setUpdatingPlugin(true);
+    setUpdateMsg(t.updatingPlugin);
     try {
-      // Step 1: Update CuNNy runtime first; abort plugin update if this fails
-      if (needCunny) {
-        setUpdateMsg(t.updatingCunny);
-        const cunnyRes = await updateCunnyRuntime(
-          updateInfo.cunnyDownloadUrl,
-          updateInfo.latestVersion
-        );
-        if (!cunnyRes?.ok) {
-          const errDetail = cunnyRes?.error || "Unknown error";
-          const errMsg = `${t.cunnyUpdateFailed}: ${errDetail}`;
-          setUpdateMsg(errMsg);
-          notify({ title: t.updateFailed, body: errMsg });
-          return;
-        }
-        setCunnyInstalled(true);
-        setConfirmUninstall(false);
-      }
-
-      // Step 2: Update Decky plugin only after CuNNy succeeded or had no update
-      if (needPlugin) {
-        setUpdateMsg(needCunny ? t.cunnyUpdatedNextPlugin : t.updatingPlugin);
-        const res = await updatePlugin(updateInfo.downloadUrl);
-        if (res?.ok) {
-          if (res.version) setPluginVersion(res.version);
-          const rel = await reloadPlugin().catch(() => ({
-            ok: false,
-            restarting: false,
-            error: "",
-          }));
-          const msg = rel?.restarting ? t.updateSuccessReload : t.updateSuccessManual;
-          setUpdateMsg(msg);
-          cachedUpdateInfo = null;
-          setUpdateInfo(null);
-          notify({ title: t.pluginUpdateTitle, body: msg });
-        } else {
-          const errMsg = `${t.updateFailed}: ${res?.error || "Unknown error"}`;
-          setUpdateMsg(errMsg);
-          notify({ title: t.updateFailed, body: res?.error || "" });
-        }
-      } else if (needCunny) {
-        const msg = `${t.cunnyUpdateDone} (v${updateInfo.latestVersion})`;
+      const res = await updatePlugin(updateInfo.downloadUrl);
+      if (res?.ok) {
+        if (res.version) setPluginVersion(res.version);
+        const rel = await reloadPlugin().catch(() => ({
+          ok: false,
+          restarting: false,
+          error: "",
+        }));
+        const msg = rel?.restarting ? t.updateSuccessReload : t.updateSuccessManual;
         setUpdateMsg(msg);
         cachedUpdateInfo = null;
         setUpdateInfo(null);
         notify({ title: t.pluginUpdateTitle, body: msg });
+      } else {
+        const errMsg = `${t.updateFailed}: ${res?.error || "Unknown error"}`;
+        setUpdateMsg(errMsg);
+        notify({ title: t.updateFailed, body: res?.error || "" });
       }
     } catch (e) {
       const errMsg = `${t.updateFailed}: ${String(e)}`;
@@ -661,9 +591,9 @@ function Content({ lockedAppId }: ContentProps) {
     }
   };
 
-  // Custom resolution moved to the top, followed by full Galgame 16:9 / 16:10 / 4:3 preset list
+  // Full Galgame 16:9 / 16:10 / 4:3 preset list, with Custom resolution fixed at the bottom
   const resOptions = useMemo<PickerOption<string>[]>(
-    () => [{ data: CUSTOM_RES_VALUE, label: t.customRes }, ...PRESET_RESOLUTIONS],
+    () => [...PRESET_RESOLUTIONS, { data: CUSTOM_RES_VALUE, label: t.customRes }],
     [t]
   );
 
@@ -693,24 +623,38 @@ function Content({ lockedAppId }: ContentProps) {
     return resolution;
   }, [isCustomRes, customWidth, customHeight, resolution]);
 
+  const hasSelectedShader = useMemo(
+    () => Boolean(normalizeShaderModel(shaderModel)),
+    [shaderModel]
+  );
+
   const hasValidResolution = useMemo(
     () => isValidResolution(effectiveResolution),
     [effectiveResolution]
   );
 
   const generatedCmd = useMemo(() => {
-    if (!hasValidResolution) return "";
-    return buildLaunchCommand({
-      resolution: effectiveResolution,
-      lang,
-      fpsLimit,
-      useMangoHud,
-      useWineD3D,
-    });
-  }, [hasValidResolution, effectiveResolution, lang, fpsLimit, useMangoHud, useWineD3D]);
+    if (!hasSelectedShader || !hasValidResolution || !cunnyPath) return "";
+    return buildLaunchCommand(
+      {
+        model: shaderModel,
+        resolution: effectiveResolution,
+        lang,
+        fpsLimit,
+        useMangoHud,
+        useWineD3D,
+      },
+      cunnyPath
+    );
+  }, [hasSelectedShader, hasValidResolution, cunnyPath, shaderModel, effectiveResolution, lang, fpsLimit, useMangoHud, useWineD3D]);
 
   const handleApply = async () => {
     if (selectedAppId == null) return;
+    setConfirmRestoreAll(false);
+    if (!hasSelectedShader) {
+      notify({ title: t.toastFailed, body: t.selectShaderFirst });
+      return;
+    }
     if (!hasValidResolution || !generatedCmd) {
       notify({ title: t.toastFailed, body: t.invalidCustomRes });
       return;
@@ -729,6 +673,7 @@ function Content({ lockedAppId }: ContentProps) {
 
   const handleRestore = async () => {
     if (selectedAppId == null) return;
+    setConfirmRestoreAll(false);
     const SteamClient = (window as any).SteamClient;
     if (!SteamClient?.Apps?.SetAppLaunchOptions) {
       notify({ title: t.toastFailed, body: t.toastNoApi });
@@ -750,6 +695,114 @@ function Content({ lockedAppId }: ContentProps) {
       body: backup ? backup : t.toastCleared,
     });
   };
+
+  const handleRestoreAll = async () => {
+    if (restoringAll) return;
+    if (!confirmRestoreAll) {
+      setConfirmRestoreAll(true);
+      return;
+    }
+    const SteamClient = (window as any).SteamClient;
+    if (!SteamClient?.Apps?.SetAppLaunchOptions) {
+      setConfirmRestoreAll(false);
+      notify({ title: t.toastFailed, body: t.toastNoApi });
+      return;
+    }
+
+    setRestoringAll(true);
+    setConfirmRestoreAll(false);
+    try {
+      const backups: Record<string, string> =
+        (await getAllBackups().catch(() => ({} as Record<string, string>))) || {};
+      const candidateSet = new Set<number>();
+
+      for (const a of installedApps) candidateSet.add(a.appid);
+      for (const a of loadInstalledAppsFromStore()) candidateSet.add(a.appid);
+      const backendApps = await getInstalledGames().catch(() => []);
+      if (Array.isArray(backendApps)) {
+        for (const a of backendApps) {
+          if (typeof a?.appid === "number") candidateSet.add(a.appid);
+        }
+      }
+      for (const key of Object.keys(backups)) {
+        const n = Number(key);
+        if (Number.isFinite(n)) candidateSet.add(n);
+      }
+      if (selectedAppId != null) candidateSet.add(selectedAppId);
+
+      const candidates = Array.from(candidateSet);
+      const batchSize = 12;
+      let restoredCount = 0;
+      const clearedBackupIds: string[] = [];
+
+      for (let i = 0; i < candidates.length; i += batchSize) {
+        const batch = candidates.slice(i, i + batchSize);
+        const results = await Promise.all(
+          batch.map(async (appid) => ({
+            appid,
+            cmd: await fetchCurrentLaunchOptions(appid),
+          }))
+        );
+
+        for (const { appid, cmd } of results) {
+          const key = String(appid);
+          const hasBackup = Object.prototype.hasOwnProperty.call(backups, key);
+
+          if (cmd.includes("cunny-run")) {
+            const original =
+              hasBackup && typeof backups[key] === "string" && !backups[key].includes("cunny-run")
+                ? backups[key]
+                : "";
+            SteamClient.Apps.SetAppLaunchOptions(appid, original);
+            restoredCount += 1;
+            if (hasBackup) clearedBackupIds.push(key);
+
+            if (appid === selectedAppId) {
+              setCurrentCmd(original);
+              const d = defaultsRef.current;
+              applyRes(d.resolution);
+              setLang(d.lang);
+              setFpsLimit(d.fpsLimit);
+              setUseMangoHud(d.useMangoHud);
+              setUseWineD3D(d.useWineD3D);
+            }
+          } else if (hasBackup) {
+            clearedBackupIds.push(key);
+          }
+        }
+      }
+
+      if (clearedBackupIds.length > 0) {
+        await clearBackups(clearedBackupIds).catch(() => false);
+      }
+
+      if (restoredCount > 0) {
+        notify({
+          title: t.toastRestoreAllDone,
+          body: t.toastRestoreAllCount.replace("{count}", String(restoredCount)),
+        });
+      } else {
+        notify({
+          title: t.toastRestoreAllDone,
+          body: t.toastRestoreAllNone,
+        });
+      }
+    } catch (e) {
+      notify({ title: t.toastFailed, body: String(e) });
+    } finally {
+      setRestoringAll(false);
+    }
+  };
+
+  const nonGameSet = useMemo(() => new Set<number>(nonGameAppIds), [nonGameAppIds]);
+  const gameApps = useMemo(
+    () => installedApps.filter((a) => !nonGameSet.has(a.appid)),
+    [installedApps, nonGameSet]
+  );
+  const nonGameApps = useMemo(
+    () => installedApps.filter((a) => nonGameSet.has(a.appid)),
+    [installedApps, nonGameSet]
+  );
 
   const gameOptions: PickerOption<number>[] =
     installedApps.length > 0
@@ -777,26 +830,92 @@ function Content({ lockedAppId }: ContentProps) {
     return `${t.detectPrefix}: ${detail} - ${rec}`;
   }, [engineInfo, t]);
 
+  const handlePickerBack = useCallback(() => {
+    if (activePicker === "nonGame") {
+      setPickerInitialFocusKey(NON_GAME_FOOTER_KEY);
+      setActivePicker("game");
+    } else {
+      setPickerInitialFocusKey(null);
+      setActivePicker(null);
+    }
+  }, [activePicker]);
+
   // Build in-panel sub-page picker props when active
-  let pickerProps: { title: string; items: PickerViewItem[]; showRefresh?: boolean } | null = null;
-  if (activePicker === "game") {
+  let pickerProps: {
+    title: string;
+    items: PickerViewItem[];
+    showRefresh?: boolean;
+    emptyText?: string;
+    footerLink?: PickerViewFooterLink;
+    centerLabels?: boolean;
+  } | null = null;
+  if (activePicker === "model") {
+    pickerProps = {
+      title: t.shaderModel,
+      centerLabels: true,
+      items: SHADER_MODELS.map((opt) => ({
+        key: opt.data,
+        label: opt.label,
+        selected: opt.data === shaderModel,
+        onPick: () => {
+          setShaderModel(opt.data);
+          persistDefaultModel(opt.data);
+          setActivePicker(null);
+        },
+      })),
+    };
+  } else if (activePicker === "game") {
     pickerProps = {
       title: t.game,
       showRefresh: true,
-      items: installedApps.map((app) => ({
+      emptyText: installedApps.length > 0 ? t.allMovedToNonGame : t.noGames,
+      items: gameApps.map((app) => ({
         key: String(app.appid),
         label: app.display_name,
         selected: app.appid === selectedAppId,
         onPick: () => {
           setSelectedAppId(app.appid);
           persistSelectedApp(app.appid);
+          setPickerInitialFocusKey(null);
           setActivePicker(null);
         },
+        onSecondaryAction: () => moveAppToNonGame(app),
+        secondaryActionDescription: t.moveToNonGame,
+      })),
+      footerLink: {
+        key: NON_GAME_FOOTER_KEY,
+        label: t.nonGameApps,
+        count: nonGameApps.length,
+        hasSelected: selectedAppId != null && nonGameSet.has(selectedAppId),
+        onOpen: () => {
+          setPickerInitialFocusKey(nonGameApps[0] ? String(nonGameApps[0].appid) : "__refresh__");
+          setActivePicker("nonGame");
+        },
+      },
+    };
+  } else if (activePicker === "nonGame") {
+    pickerProps = {
+      title: t.nonGameApps,
+      showRefresh: true,
+      emptyText: t.noNonGameApps,
+      items: nonGameApps.map((app) => ({
+        key: String(app.appid),
+        label: app.display_name,
+        selected: app.appid === selectedAppId,
+        onPick: () => {
+          setSelectedAppId(app.appid);
+          persistSelectedApp(app.appid);
+          setPickerInitialFocusKey(null);
+          setActivePicker(null);
+        },
+        onSecondaryAction: () => moveAppToGames(app),
+        secondaryActionDescription: t.moveToGames,
       })),
     };
   } else if (activePicker === "res") {
     pickerProps = {
       title: t.nativeRes,
+      centerLabels: true,
       items: resOptions.map((opt) => ({
         key: opt.data,
         label: opt.label,
@@ -822,6 +941,7 @@ function Content({ lockedAppId }: ContentProps) {
   } else if (activePicker === "lang") {
     pickerProps = {
       title: t.locale,
+      centerLabels: true,
       items: langOptions.map((opt) => ({
         key: opt.data || "__default__",
         label: opt.label,
@@ -835,6 +955,7 @@ function Content({ lockedAppId }: ContentProps) {
   } else if (activePicker === "fps") {
     pickerProps = {
       title: t.fpsLimit,
+      centerLabels: true,
       items: fpsOptions.map((opt) => ({
         key: opt.data || "__unlimited__",
         label: opt.label,
@@ -855,7 +976,7 @@ function Content({ lockedAppId }: ContentProps) {
           ? (e: any) => {
               e?.preventDefault?.();
               e?.stopPropagation?.();
-              setActivePicker(null);
+              handlePickerBack();
             }
           : undefined
       }
@@ -863,58 +984,26 @@ function Content({ lockedAppId }: ContentProps) {
     >
       <style>{PLUGIN_STYLES}</style>
       {pickerProps ? (
-        <div key="cunny-picker-view">
+        <div key={`cunny-picker-${activePicker}`}>
           <PickerView
             title={pickerProps.title}
-            backLabel={t.back}
             items={pickerProps.items}
-            onBack={() => setActivePicker(null)}
             showRefresh={pickerProps.showRefresh}
             refreshing={refreshingGames}
             refreshLabel={t.refreshGames}
             refreshingLabel={t.refreshingGames}
             onRefresh={refreshInstalledApps}
+            emptyText={pickerProps.emptyText}
+            footerLink={pickerProps.footerLink}
+            centerLabels={pickerProps.centerLabels}
+            initialFocusKey={pickerInitialFocusKey}
+            onInitialFocusConsumed={() => setPickerInitialFocusKey(null)}
           />
         </div>
       ) : (
         <div key="cunny-main-view">
-          {pendingArchive && (
-            <PanelSection>
-              <PanelSectionRow>
-                <div style={{ fontSize: "13px", marginBottom: "6px" }}>
-                  {t.delArchivePrompt} ({pendingArchive.name})
-                </div>
-                <ButtonItem layout="below" onClick={handleDeleteArchive}>
-                  {t.delArchiveBtn}
-                </ButtonItem>
-                <div style={{ height: "6px" }} />
-                <ButtonItem layout="below" onClick={() => setPendingArchive(null)}>
-                  {t.keepArchiveBtn}
-                </ButtonItem>
-              </PanelSectionRow>
-            </PanelSection>
-          )}
-
           {!cunnyInstalled && (
             <PanelSection title={t.envWarningTitle}>
-              <PanelSectionRow>
-                <ButtonItem
-                  layout="below"
-                  disabled={injecting || downloadingCunny}
-                  onClick={needDownloadCunny ? handleDownloadCunny : handleInjectCunny}
-                >
-                  {injecting
-                    ? t.injectBusy
-                    : downloadingCunny
-                    ? t.downloadingCunny
-                    : needDownloadCunny
-                    ? t.downloadCunnyBtn
-                    : t.injectBtn}
-                </ButtonItem>
-                <div style={{ fontSize: "12px", opacity: 0.75, marginTop: "6px" }}>
-                  {injectMsg || t.injectHint}
-                </div>
-              </PanelSectionRow>
               <PanelSectionRow>
                 <div style={{ fontSize: "12px", color: "#ff6b6b" }}>{t.envWarningBody}</div>
               </PanelSectionRow>
@@ -947,6 +1036,19 @@ function Content({ lockedAppId }: ContentProps) {
           ) : null}
 
           <PanelSection>
+            <PanelSectionRow>
+              <PickerField
+                label={<span style={{ fontWeight: 700 }}>{t.shaderModel}</span>}
+                options={SHADER_MODELS}
+                selectedValue={shaderModel}
+                fallbackLabel={t.selectShader}
+                containerRef={(el) => {
+                  pickerRefs.current.model = el;
+                }}
+                onOpen={() => setActivePicker("model")}
+              />
+            </PanelSectionRow>
+
             {lockedAppId == null && (
               <PanelSectionRow>
                 <PickerField
@@ -1092,7 +1194,12 @@ function Content({ lockedAppId }: ContentProps) {
                   </div>
                   <div style={{ marginTop: "6px" }}>
                     <span>{t.pending}</span>
-                    {generatedCmd || t.invalidCustomRes}
+                    {generatedCmd ||
+                      (!hasSelectedShader
+                        ? t.selectShaderFirst
+                        : !hasValidResolution
+                        ? t.invalidCustomRes
+                        : t.empty)}
                   </div>
                 </div>
               </div>
@@ -1101,7 +1208,13 @@ function Content({ lockedAppId }: ContentProps) {
             <PanelSectionRow>
               <ButtonItem
                 layout="below"
-                disabled={!cunnyInstalled || selectedAppId == null || !hasValidResolution}
+                disabled={
+                  !cunnyInstalled ||
+                  !cunnyPath ||
+                  selectedAppId == null ||
+                  !hasSelectedShader ||
+                  !hasValidResolution
+                }
                 onClick={handleApply}
               >
                 {t.apply}
@@ -1111,24 +1224,26 @@ function Content({ lockedAppId }: ContentProps) {
             <PanelSectionRow>
               <ButtonItem
                 layout="below"
-                disabled={!cunnyInstalled || selectedAppId == null}
+                disabled={selectedAppId == null}
                 onClick={handleRestore}
               >
                 {t.restore}
               </ButtonItem>
             </PanelSectionRow>
 
-            {cunnyInstalled && (
-              <PanelSectionRow>
-                <ButtonItem layout="below" disabled={uninstalling} onClick={handleUninstallCunny}>
-                  {uninstalling
-                    ? t.uninstallBusy
-                    : confirmUninstall
-                    ? t.uninstallConfirm
-                    : t.uninstallBtn}
-                </ButtonItem>
-              </PanelSectionRow>
-            )}
+            <PanelSectionRow>
+              <ButtonItem
+                layout="below"
+                disabled={restoringAll}
+                onClick={handleRestoreAll}
+              >
+                {restoringAll
+                  ? t.restoringAll
+                  : confirmRestoreAll
+                  ? t.restoreAllConfirm
+                  : t.restoreAll}
+              </ButtonItem>
+            </PanelSectionRow>
 
             <PanelSectionRow>
               <div className="cunny-update-box">

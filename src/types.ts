@@ -1,6 +1,6 @@
 export type UiLang = "en" | "zh" | "ja";
 
-export type ActivePicker = "game" | "res" | "lang" | "fps" | null;
+export type ActivePicker = "model" | "game" | "nonGame" | "res" | "lang" | "fps" | null;
 
 export interface PickerOption<T> {
   data: T;
@@ -30,20 +30,6 @@ export interface CunnyEnvStatus {
   cunny_path: string;
 }
 
-export interface InstallCunnyResult {
-  ok: boolean;
-  missingArchive?: boolean;
-  archivePath: string;
-  archiveName: string;
-  version?: string;
-  error: string;
-}
-
-export interface BasicOpResult {
-  ok: boolean;
-  error: string;
-}
-
 export interface BackendInstalledApp {
   appid: number;
   display_name: string;
@@ -55,14 +41,8 @@ export interface PluginUpdateInfo {
   currentVersion: string;
   latestVersion: string;
   hasUpdate: boolean;
-  hasPluginUpdate: boolean;
   downloadUrl: string;
   assetName: string;
-  cunnyInstalled: boolean;
-  cunnyVersion: string;
-  hasCunnyUpdate: boolean;
-  cunnyDownloadUrl: string;
-  cunnyAssetName: string;
   releaseNotes: string;
   releaseUrl: string;
   error: string;
@@ -81,6 +61,7 @@ export interface ReloadPluginResult {
 }
 
 export interface DefaultPrefs {
+  model: string;
   resolution: string;
   lang: string;
   fpsLimit: string;
@@ -91,9 +72,5 @@ export interface DefaultPrefs {
 export interface PersistedSettings {
   selectedAppId: number | null;
   defaults: DefaultPrefs;
-}
-
-export interface PendingArchive {
-  path: string;
-  name: string;
+  nonGameAppIds: number[];
 }

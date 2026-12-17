@@ -1,10 +1,12 @@
 import asyncio
 import glob
+import hashlib
 import json
 import os
 import re
 import shutil
 import ssl
+import stat
 import subprocess
 import urllib.parse
 import urllib.request
@@ -18,7 +20,7 @@ import decky
 
 BACKUP_FILE = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "launch_backups.json")
 SETTINGS_FILE = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "settings.json")
-MANIFEST_FILE = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "installed_manifest.json")
+LEGACY_PLUGIN_NAMES = ("CuNNy-4x16-NVL",)
 
 GITHUB_REPO = "Azuuuma/Decky-Galgame-CuNNy"
 GITHUB_LATEST_RELEASE_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
@@ -41,7 +43,9 @@ IGNORED_NAME_PREFIXES = (
 DEFAULT_SETTINGS = {
     "selectedColId": "__non_steam__",
     "selectedAppId": None,
+    "nonGameAppIds": [],
     "defaults": {
+        "model": "",
         "resolution": "1920 1080",
         "lang": "",
         "fpsLimit": "60",
@@ -50,8 +54,7 @@ DEFAULT_SETTINGS = {
     },
 }
 
-TAR_ARCHIVE_EXTS = (".tar.gz", ".tgz", ".tar.xz", ".tar.zst", ".tar.bz2", ".tar")
-ARCHIVE_EXTS = TAR_ARCHIVE_EXTS + (".zip",)
+ARCHIVE_EXTS = (".zip",)
 
 DX_REGEX = re.compile(
     rb"(?<![a-zA-Z0-9_])(ddraw|d3d8|d3dim700|d3dim|d3d9|d3dx9_\d+|d3d10|d3d11|d3d12|dxgi|opengl32|vulkan-1)\.dll",
@@ -1337,61 +1340,21 @@ def _chown_tree(path: str, uid: int, gid: int):
                     pass
 
 
-def _find_download_archive() -> str:
-    dl_dir = os.path.join(decky.DECKY_USER_HOME, "Downloads")
-    if not os.path.isdir(dl_dir):
-        return ""
-    matched = []
-    for fn in os.listdir(dl_dir):
-        low = fn.lower()
-        if not low.endswith(ARCHIVE_EXTS):
-            continue
-        if "cunny-4x16-nvl" not in low:
-            continue
-        full = os.path.join(dl_dir, fn)
-        if os.path.isfile(full):
-            matched.append((os.path.getmtime(full), full))
-    if matched:
-        matched.sort(reverse=True)
-        return matched[0][1]
-    return ""
-
-
 def _extract_archive(archive_path: str, staging_dir: str):
-    low = archive_path.lower()
-    if low.endswith(".zip"):
-        if shutil.which("unzip"):
-            subprocess.run(["unzip", "-oq", archive_path, "-d", staging_dir], check=True)
-        else:
-            with zipfile.ZipFile(archive_path, "r") as zf:
-                zf.extractall(staging_dir)
-    else:
-        subprocess.run(["tar", "-xf", archive_path, "-C", staging_dir], check=True)
-
-
-def _merge_tree_record(src_root: str, dst_root: str, uid: int, gid: int, recorded: set):
-    for root, _, files in os.walk(src_root):
-        rel = os.path.relpath(root, src_root)
-        target_dir = dst_root if rel == "." else os.path.join(dst_root, rel)
-        os.makedirs(target_dir, exist_ok=True)
-        try:
-            os.chown(target_dir, uid, gid)
-        except OSError:
-            pass
-        for fn in files:
-            src_f = os.path.join(root, fn)
-            dst_f = os.path.join(target_dir, fn)
-            if os.path.islink(src_f):
-                if os.path.lexists(dst_f):
-                    os.unlink(dst_f)
-                os.symlink(os.readlink(src_f), dst_f)
-            else:
-                shutil.copy2(src_f, dst_f)
-            try:
-                os.lchown(dst_f, uid, gid)
-            except OSError:
-                pass
-            recorded.add(dst_f)
+    if shutil.which("unzip"):
+        subprocess.run(["unzip", "-oq", archive_path, "-d", staging_dir], check=True)
+        return
+    with zipfile.ZipFile(archive_path, "r") as zf:
+        for info in zf.infolist():
+            extracted = zf.extract(info, staging_dir)
+            unix_mode = info.external_attr >> 16
+            if unix_mode and not stat.S_ISLNK(unix_mode):
+                perms = stat.S_IMODE(unix_mode)
+                if perms:
+                    try:
+                        os.chmod(extracted, perms)
+                    except OSError:
+                        pass
 
 
 def _unwrap_single_dir(staging_dir: str) -> str:
@@ -1403,29 +1366,195 @@ def _unwrap_single_dir(staging_dir: str) -> str:
     return staging_dir
 
 
-def _sync_bundled_cunny_run() -> bool:
-    """Upgrade legacy ~/.local/bin/cunny-run (missing CUNNY_FPS) from bundled runtime/cunny-run."""
-    bundled = os.path.join(decky.DECKY_PLUGIN_DIR, "runtime", "cunny-run")
-    installed = os.path.join(decky.DECKY_USER_HOME, ".local", "bin", "cunny-run")
-    if not (os.path.isfile(bundled) and os.path.isfile(installed)):
-        return False
+def _file_sha256(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _can_user_access(path: str, uid: int, gid: int, need_read: bool = True, need_exec: bool = True) -> bool:
     try:
-        with open(installed, "r", encoding="utf-8", errors="ignore") as f:
-            current_content = f.read()
-        if "CUNNY_FPS" in current_content and 'FPS_LIMIT="60"' in current_content:
+        st = os.stat(path)
+    except OSError:
+        return False
+    mode = st.st_mode
+    if st.st_uid == uid:
+        r_bit, x_bit = stat.S_IRUSR, stat.S_IXUSR
+    elif st.st_gid == gid:
+        r_bit, x_bit = stat.S_IRGRP, stat.S_IXGRP
+    else:
+        r_bit, x_bit = stat.S_IROTH, stat.S_IXOTH
+    if need_read and not (mode & r_bit):
+        return False
+    if need_exec and not (mode & x_bit):
+        return False
+    return True
+
+
+def _is_dir_traversable(target_dir: str, uid: int, gid: int) -> bool:
+    cur = os.path.abspath(target_dir)
+    home = os.path.abspath(decky.DECKY_USER_HOME)
+    while True:
+        if not _can_user_access(cur, uid, gid, need_read=False, need_exec=True):
             return False
-        uid, gid = _get_user_ids()
-        shutil.copy2(bundled, installed)
-        os.chmod(installed, 0o755)
+        if cur == home or cur == os.path.dirname(cur):
+            break
+        cur = os.path.dirname(cur)
+    return True
+
+
+def _atomic_install_file(src_path: str, dst_path: str, mode: int, uid: int, gid: int, is_root: bool):
+    dst_dir = os.path.dirname(dst_path)
+    os.makedirs(dst_dir, exist_ok=True)
+    tmp_path = f"{dst_path}.tmp.{os.getpid()}"
+    try:
+        shutil.copyfile(src_path, tmp_path)
+        os.chmod(tmp_path, mode)
+        if is_root:
+            try:
+                os.lchown(tmp_path, uid, gid)
+            except OSError:
+                pass
+        os.replace(tmp_path, dst_path)
+    finally:
+        if os.path.lexists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def _copy_tree_safe(src_dir: str, dst_dir: str, is_root: bool, dir_uid: int, dir_gid: int, force_exec: bool = False):
+    os.makedirs(dst_dir, exist_ok=True)
+    if is_root:
         try:
-            os.chown(installed, uid, gid)
+            os.chown(dst_dir, dir_uid, dir_gid)
         except OSError:
             pass
-        decky.logger.info("Upgraded ~/.local/bin/cunny-run with configurable CUNNY_FPS support.")
-        return True
+    for root, dirs, files in os.walk(src_dir):
+        rel = os.path.relpath(root, src_dir)
+        target_dir = dst_dir if rel == "." else os.path.join(dst_dir, rel)
+        os.makedirs(target_dir, exist_ok=True)
+        if is_root:
+            try:
+                os.chown(target_dir, dir_uid, dir_gid)
+            except OSError:
+                pass
+        for d in dirs:
+            dp = os.path.join(target_dir, d)
+            os.makedirs(dp, exist_ok=True)
+            if is_root:
+                try:
+                    os.chown(dp, dir_uid, dir_gid)
+                except OSError:
+                    pass
+        for fn in files:
+            sp = os.path.join(root, fn)
+            dp = os.path.join(target_dir, fn)
+            if os.path.islink(sp):
+                if os.path.lexists(dp):
+                    os.unlink(dp)
+                os.symlink(os.readlink(sp), dp)
+                if is_root:
+                    try:
+                        os.lchown(dp, dir_uid, dir_gid)
+                    except OSError:
+                        pass
+            else:
+                src_mode = stat.S_IMODE(os.stat(sp).st_mode)
+                target_mode = 0o755 if force_exec else (src_mode or 0o644)
+                _atomic_install_file(sp, dp, target_mode, dir_uid, dir_gid, is_root)
+
+
+def _format_launch_path(path: str) -> str:
+    if not path:
+        return ""
+    home = decky.DECKY_USER_HOME.rstrip("/")
+    prefix = home + "/"
+    if path.startswith(prefix) and not re.search(r"\s", path):
+        return "~/" + path[len(prefix) :]
+    return path
+
+
+def _ensure_bundled_runtime() -> dict:
+    """Resolve and verify built-in bin/cunny-run and bin/gamescope-cunny inside the plugin."""
+    bundled_dir = os.path.join(decky.DECKY_PLUGIN_DIR, "bin")
+    bundled_run = os.path.join(bundled_dir, "cunny-run")
+    bundled_gs = os.path.join(bundled_dir, "gamescope-cunny")
+
+    if not (os.path.isfile(bundled_run) and os.path.isfile(bundled_gs)):
+        return {
+            "cunny_run": os.path.isfile(bundled_run),
+            "gamescope_bin": os.path.isfile(bundled_gs),
+            "cunny_path": "",
+        }
+
+    uid, gid = _get_user_ids()
+    is_root = os.geteuid() == 0
+
+    # Ensure executable permissions directly inside plugin bin/ when possible
+    for fp in (bundled_run, bundled_gs):
+        if not _can_user_access(fp, uid, gid, need_read=True, need_exec=True):
+            try:
+                os.chmod(fp, 0o755)
+            except OSError:
+                pass
+
+    if (
+        _is_dir_traversable(bundled_dir, uid, gid)
+        and _can_user_access(bundled_run, uid, gid, need_read=True, need_exec=True)
+        and _can_user_access(bundled_gs, uid, gid, need_read=True, need_exec=True)
+    ):
+        return {
+            "cunny_run": True,
+            "gamescope_bin": True,
+            "cunny_path": _format_launch_path(bundled_run),
+        }
+
+    # Fallback: if plugin directory is read-only without +x bits, sync executables into plugin runtime data dir
+    runtime_root = getattr(decky, "DECKY_PLUGIN_RUNTIME_DIR", "") or os.path.join(
+        decky.DECKY_USER_HOME,
+        "homebrew",
+        "data",
+        os.path.basename(decky.DECKY_PLUGIN_DIR) or "Decky-Galgame-CuNNy",
+    )
+    runtime_bin = os.path.join(runtime_root, "bin")
+    try:
+        os.makedirs(runtime_bin, exist_ok=True)
+        if is_root:
+            _chown_tree(runtime_root, uid, gid)
+        for name, src_fp in (("cunny-run", bundled_run), ("gamescope-cunny", bundled_gs)):
+            dst_fp = os.path.join(runtime_bin, name)
+            need_copy = (
+                not os.path.isfile(dst_fp)
+                or os.path.getsize(dst_fp) != os.path.getsize(src_fp)
+                or _file_sha256(dst_fp) != _file_sha256(src_fp)
+                or not _can_user_access(dst_fp, uid, gid, need_read=True, need_exec=True)
+            )
+            if need_copy:
+                _atomic_install_file(src_fp, dst_fp, 0o755, uid, gid, is_root)
+
+        dst_run = os.path.join(runtime_bin, "cunny-run")
+        dst_gs = os.path.join(runtime_bin, "gamescope-cunny")
+        run_ok = _can_user_access(dst_run, uid, gid, need_read=True, need_exec=True)
+        gs_ok = _can_user_access(dst_gs, uid, gid, need_read=True, need_exec=True)
+        return {
+            "cunny_run": run_ok,
+            "gamescope_bin": gs_ok,
+            "cunny_path": _format_launch_path(dst_run) if (run_ok and gs_ok) else "",
+        }
     except Exception as e:
-        decky.logger.warning(f"Failed to sync bundled cunny-run: {e}")
-        return False
+        decky.logger.error(f"Failed to prepare bundled CuNNy runtime: {e}")
+        return {
+            "cunny_run": False,
+            "gamescope_bin": False,
+            "cunny_path": "",
+        }
 
 
 def _get_local_plugin_version() -> str:
@@ -1600,18 +1729,6 @@ def _select_plugin_asset(assets: list):
         lambda low: low.endswith(".zip") and "decky" in low,
         lambda low: low.endswith(".zip") and "4x16" not in low,
         lambda low: low.endswith(".zip"),
-    ):
-        for asset in assets:
-            low = str(asset.get("name", "")).lower()
-            if pred(low):
-                return asset
-    return None
-
-
-def _select_cunny_asset(assets: list):
-    for pred in (
-        lambda low: low.endswith(TAR_ARCHIVE_EXTS) and ("cunny" in low or "4x16" in low),
-        lambda low: low.endswith(TAR_ARCHIVE_EXTS),
     ):
         for asset in assets:
             low = str(asset.get("name", "")).lower()
@@ -2102,258 +2219,49 @@ def _detect_engine_and_dx(game_dir: str, primary_exe: str) -> dict:
 # =============================================================================
 
 
+def _migrate_legacy_settings():
+    target_dir = getattr(decky, "DECKY_PLUGIN_SETTINGS_DIR", "")
+    if not target_dir:
+        return
+    os.makedirs(target_dir, exist_ok=True)
+    target_real = os.path.abspath(target_dir)
+    settings_parent = os.path.dirname(target_real)
+    if not settings_parent or not os.path.isdir(settings_parent):
+        return
+
+    for legacy_name in LEGACY_PLUGIN_NAMES:
+        legacy_dir = os.path.abspath(os.path.join(settings_parent, legacy_name))
+        if legacy_dir == target_real or not os.path.isdir(legacy_dir):
+            continue
+        for filename in ("settings.json", "launch_backups.json"):
+            src = os.path.join(legacy_dir, filename)
+            dst = os.path.join(target_dir, filename)
+            if os.path.isfile(src) and not os.path.exists(dst):
+                try:
+                    shutil.copy2(src, dst)
+                    decky.logger.info(
+                        f"Migrated legacy {filename} from {legacy_name} to {target_dir}"
+                    )
+                except Exception as e:
+                    decky.logger.warning(
+                        f"Failed to migrate legacy {filename} from {legacy_dir}: {e}"
+                    )
+
+
 class Plugin:
     async def _main(self):
         os.makedirs(decky.DECKY_PLUGIN_SETTINGS_DIR, exist_ok=True)
-        _sync_bundled_cunny_run()
-        decky.logger.info("CuNNy-4x16-NVL plugin loaded.")
+        _migrate_legacy_settings()
+        env_status = _ensure_bundled_runtime()
+        decky.logger.info(
+            f"Galgame-CuNNy plugin loaded. Settings: {SETTINGS_FILE}, Runtime: {env_status.get('cunny_path') or 'missing'}"
+        )
 
     async def _unload(self):
-        decky.logger.info("CuNNy-4x16-NVL plugin unloaded.")
+        decky.logger.info("Galgame-CuNNy plugin unloaded.")
 
     async def check_cunny_env(self) -> dict:
-        local_bin = os.path.join(decky.DECKY_USER_HOME, ".local", "bin")
-        cunny_run = os.path.join(local_bin, "cunny-run")
-        gamescope_bin = os.path.join(local_bin, "gamescope-cunny")
-        return {
-            "cunny_run": os.path.isfile(cunny_run) and os.access(cunny_run, os.X_OK),
-            "gamescope_bin": os.path.isfile(gamescope_bin) and os.access(gamescope_bin, os.X_OK),
-            "cunny_path": cunny_run,
-        }
-
-    def _get_installed_cunny_version(self) -> str:
-        manifest = self._read_json(MANIFEST_FILE, {})
-        return str(manifest.get("version", "")).strip().lstrip("vV")
-
-    async def _install_cunny_archive(self, archive_path: str, version: str = "") -> dict:
-        uid, gid = _get_user_ids()
-        staging = os.path.join(decky.DECKY_USER_HOME, ".cache", "galgame-cunny-staging")
-        recorded_files = set()
-        recorded_dirs = set()
-
-        try:
-            if os.path.exists(staging):
-                shutil.rmtree(staging)
-            os.makedirs(staging, exist_ok=True)
-            _extract_archive(archive_path, staging)
-
-            src_root = _unwrap_single_dir(staging)
-            local_bin = os.path.join(decky.DECKY_USER_HOME, ".local", "bin")
-            os.makedirs(local_bin, exist_ok=True)
-            try:
-                os.chown(local_bin, uid, gid)
-            except OSError:
-                pass
-
-            dot_local = os.path.join(src_root, ".local")
-            install_sh = os.path.join(src_root, "install.sh")
-
-            if os.path.isdir(dot_local):
-                _merge_tree_record(
-                    dot_local,
-                    os.path.join(decky.DECKY_USER_HOME, ".local"),
-                    uid,
-                    gid,
-                    recorded_files,
-                )
-            elif os.path.isfile(install_sh):
-                os.chmod(install_sh, 0o755)
-                _chown_tree(src_root, uid, gid)
-                env = os.environ.copy()
-                env["HOME"] = decky.DECKY_USER_HOME
-                before_local = set()
-                local_root = os.path.join(decky.DECKY_USER_HOME, ".local")
-                if os.path.isdir(local_root):
-                    for r, _, fs in os.walk(local_root):
-                        for f in fs:
-                            before_local.add(os.path.join(r, f))
-                run_kwargs = {"cwd": src_root, "env": env, "check": True}
-                if os.geteuid() == 0:
-                    run_kwargs["user"] = uid
-                    run_kwargs["group"] = gid
-                subprocess.run(["bash", install_sh], **run_kwargs)
-                if os.path.isdir(local_root):
-                    for r, _, fs in os.walk(local_root):
-                        for f in fs:
-                            p = os.path.join(r, f)
-                            if p not in before_local:
-                                recorded_files.add(p)
-            else:
-                extra_dst = os.path.join(decky.DECKY_USER_HOME, ".local", "share", "galgame-cunny")
-                found_bins = {}
-                for r, _, fs in os.walk(src_root):
-                    for f in fs:
-                        if f in ("cunny-run", "gamescope-cunny"):
-                            found_bins[f] = os.path.join(r, f)
-                for name, sp in found_bins.items():
-                    dp = os.path.join(local_bin, name)
-                    shutil.copy2(sp, dp)
-                    os.chmod(dp, 0o755)
-                    try:
-                        os.chown(dp, uid, gid)
-                    except OSError:
-                        pass
-                    recorded_files.add(dp)
-                for entry in os.listdir(src_root):
-                    sp = os.path.join(src_root, entry)
-                    if entry in ("cunny-run", "gamescope-cunny"):
-                        continue
-                    os.makedirs(extra_dst, exist_ok=True)
-                    dp = os.path.join(extra_dst, entry)
-                    if os.path.isdir(sp):
-                        shutil.copytree(sp, dp, dirs_exist_ok=True, symlinks=True)
-                        _chown_tree(dp, uid, gid)
-                        recorded_dirs.add(dp)
-                    else:
-                        shutil.copy2(sp, dp)
-                        try:
-                            os.chown(dp, uid, gid)
-                        except OSError:
-                            pass
-                        recorded_files.add(dp)
-                if os.path.isdir(extra_dst):
-                    recorded_dirs.add(extra_dst)
-
-            # Ensure executables have +x and upgrade legacy cunny-run if bundled
-            for exe_name in ("cunny-run", "gamescope-cunny"):
-                ep = os.path.join(local_bin, exe_name)
-                if os.path.isfile(ep):
-                    os.chmod(ep, 0o755)
-                    try:
-                        os.chown(ep, uid, gid)
-                    except OSError:
-                        pass
-                    recorded_files.add(ep)
-
-            _sync_bundled_cunny_run()
-
-            env_status = await self.check_cunny_env()
-            if not (env_status["cunny_run"] and env_status["gamescope_bin"]):
-                return {
-                    "ok": False,
-                    "archivePath": archive_path,
-                    "archiveName": os.path.basename(archive_path),
-                    "error": "Extracted archive missing cunny-run or gamescope-cunny",
-                }
-
-            manifest_version = version.strip().lstrip("vV") if version else _get_local_plugin_version()
-            self._write_json(
-                MANIFEST_FILE,
-                {
-                    "files": sorted(recorded_files),
-                    "dirs": sorted(recorded_dirs),
-                    "version": manifest_version,
-                },
-            )
-            return {
-                "ok": True,
-                "archivePath": archive_path,
-                "archiveName": os.path.basename(archive_path),
-                "version": manifest_version,
-                "error": "",
-            }
-        except Exception as e:
-            decky.logger.error(f"_install_cunny_archive failed: {e}")
-            return {
-                "ok": False,
-                "archivePath": archive_path,
-                "archiveName": os.path.basename(archive_path),
-                "error": str(e),
-            }
-        finally:
-            if os.path.exists(staging):
-                shutil.rmtree(staging, ignore_errors=True)
-
-    async def install_cunny(self) -> dict:
-        archive_path = _find_download_archive()
-        if not archive_path:
-            return {
-                "ok": False,
-                "missingArchive": True,
-                "archivePath": "",
-                "archiveName": "",
-                "error": "No CuNNy-4x16-NVL archive found in ~/Downloads",
-            }
-        return await self._install_cunny_archive(archive_path, version=_get_local_plugin_version())
-
-    async def download_and_install_cunny(self) -> dict:
-        try:
-            release = await asyncio.to_thread(_fetch_latest_release)
-            tag = str(release.get("tag_name", "")).strip()
-            latest = tag.lstrip("vV") or tag
-            assets = release.get("assets") or []
-
-            chosen_cunny = _select_cunny_asset(assets)
-            cunny_download_url = str(chosen_cunny.get("browser_download_url", "")) if chosen_cunny else ""
-            if not cunny_download_url:
-                return {
-                    "ok": False,
-                    "version": "",
-                    "error": "No CuNNy-4x16-NVL archive found in latest release",
-                }
-            return await self.update_cunny_runtime(cunny_download_url, version=latest)
-        except Exception as e:
-            decky.logger.error(f"download_and_install_cunny failed: {e}")
-            return {"ok": False, "version": "", "error": str(e)}
-
-    async def delete_archive(self, archive_path: str) -> dict:
-        try:
-            dl_dir = os.path.realpath(os.path.join(decky.DECKY_USER_HOME, "Downloads"))
-            target = os.path.realpath(archive_path)
-            if os.path.commonpath([dl_dir, target]) != dl_dir or target == dl_dir:
-                return {"ok": False, "error": "Path outside Downloads"}
-            if os.path.isfile(target):
-                os.remove(target)
-            return {"ok": True, "error": ""}
-        except Exception as e:
-            decky.logger.error(f"delete_archive failed: {e}")
-            return {"ok": False, "error": str(e)}
-
-    async def uninstall_cunny(self) -> dict:
-        try:
-            manifest = self._read_json(MANIFEST_FILE, {"files": [], "dirs": []})
-            files = set(manifest.get("files") or [])
-            dirs = list(manifest.get("dirs") or [])
-
-            local_bin = os.path.join(decky.DECKY_USER_HOME, ".local", "bin")
-            files.add(os.path.join(local_bin, "cunny-run"))
-            files.add(os.path.join(local_bin, "gamescope-cunny"))
-
-            for fp in files:
-                if os.path.isfile(fp) or os.path.islink(fp):
-                    try:
-                        os.remove(fp)
-                    except OSError:
-                        pass
-
-            for dp in sorted(dirs, key=len, reverse=True):
-                if os.path.isdir(dp):
-                    shutil.rmtree(dp, ignore_errors=True)
-
-            # Prune empty directories created inside ~/.local
-            local_root = os.path.join(decky.DECKY_USER_HOME, ".local")
-            protected_dirs = {
-                local_bin,
-                os.path.join(local_root, "share"),
-                os.path.join(local_root, "lib"),
-            }
-            for fp in files:
-                parent = os.path.dirname(fp)
-                while parent.startswith(local_root + os.sep):
-                    if parent in protected_dirs:
-                        break
-                    try:
-                        os.rmdir(parent)
-                    except OSError:
-                        break
-                    parent = os.path.dirname(parent)
-
-            if os.path.isfile(MANIFEST_FILE):
-                os.remove(MANIFEST_FILE)
-            return {"ok": True, "error": ""}
-        except Exception as e:
-            decky.logger.error(f"uninstall_cunny failed: {e}")
-            return {"ok": False, "error": str(e)}
+        return _ensure_bundled_runtime()
 
     async def get_installed_games(self) -> list:
         try:
@@ -2367,9 +2275,6 @@ class Plugin:
 
     async def check_plugin_update(self) -> dict:
         current = _get_local_plugin_version()
-        env_status = await self.check_cunny_env()
-        cunny_installed = bool(env_status["cunny_run"] and env_status["gamescope_bin"])
-        cunny_version = self._get_installed_cunny_version() if cunny_installed else ""
         try:
             release = await asyncio.to_thread(_fetch_latest_release)
             tag = str(release.get("tag_name", "")).strip()
@@ -2377,35 +2282,16 @@ class Plugin:
             assets = release.get("assets") or []
 
             chosen_plugin = _select_plugin_asset(assets)
-            chosen_cunny = _select_cunny_asset(assets)
-
             download_url = str(chosen_plugin.get("browser_download_url", "")) if chosen_plugin else ""
             asset_name = str(chosen_plugin.get("name", "")) if chosen_plugin else ""
-            cunny_download_url = str(chosen_cunny.get("browser_download_url", "")) if chosen_cunny else ""
-            cunny_asset_name = str(chosen_cunny.get("name", "")) if chosen_cunny else ""
-
-            has_plugin_update = bool(latest and _is_newer_version(latest, current))
-            has_cunny_update = bool(
-                cunny_installed
-                and cunny_download_url
-                and latest
-                and not _is_newer_version(current, latest)
-                and _is_newer_version(latest, cunny_version or current)
-            )
-            has_update = has_plugin_update or has_cunny_update
+            has_update = bool(latest and _is_newer_version(latest, current))
             return {
                 "ok": True,
                 "currentVersion": current,
                 "latestVersion": latest,
                 "hasUpdate": has_update,
-                "hasPluginUpdate": has_plugin_update,
                 "downloadUrl": download_url,
                 "assetName": asset_name,
-                "cunnyInstalled": cunny_installed,
-                "cunnyVersion": cunny_version,
-                "hasCunnyUpdate": has_cunny_update,
-                "cunnyDownloadUrl": cunny_download_url,
-                "cunnyAssetName": cunny_asset_name,
                 "releaseNotes": str(release.get("body", "")).strip(),
                 "releaseUrl": str(release.get("html_url", "")),
                 "error": "",
@@ -2417,47 +2303,12 @@ class Plugin:
                 "currentVersion": current,
                 "latestVersion": "",
                 "hasUpdate": False,
-                "hasPluginUpdate": False,
                 "downloadUrl": "",
                 "assetName": "",
-                "cunnyInstalled": cunny_installed,
-                "cunnyVersion": cunny_version,
-                "hasCunnyUpdate": False,
-                "cunnyDownloadUrl": "",
-                "cunnyAssetName": "",
                 "releaseNotes": "",
                 "releaseUrl": "",
                 "error": str(e),
             }
-
-    async def update_cunny_runtime(self, download_url: str, version: str = "") -> dict:
-        if not _is_allowed_update_url(download_url):
-            return {"ok": False, "version": "", "error": "Invalid CuNNy update URL"}
-
-        staging = os.path.join(decky.DECKY_USER_HOME, ".cache", "galgame-cunny-runtime-update")
-        url_name = urllib.parse.unquote(urllib.parse.urlparse(download_url).path.rsplit("/", 1)[-1])
-        if not url_name.lower().endswith(ARCHIVE_EXTS):
-            url_name = "CuNNy-4x16-NVL.tar.gz"
-        archive_path = os.path.join(staging, url_name)
-
-        try:
-            if os.path.exists(staging):
-                shutil.rmtree(staging)
-            os.makedirs(staging, exist_ok=True)
-
-            await asyncio.to_thread(_http_download_file, download_url, archive_path)
-            res = await self._install_cunny_archive(archive_path, version=version)
-            if res.get("ok"):
-                installed_ver = res.get("version", version.strip().lstrip("vV"))
-                decky.logger.info(f"CuNNy runtime updated to version {installed_ver}")
-                return {"ok": True, "version": installed_ver, "error": ""}
-            return {"ok": False, "version": "", "error": res.get("error", "Failed to install CuNNy runtime")}
-        except Exception as e:
-            decky.logger.error(f"update_cunny_runtime failed: {e}")
-            return {"ok": False, "version": "", "error": str(e)}
-        finally:
-            if os.path.exists(staging):
-                shutil.rmtree(staging, ignore_errors=True)
 
     async def update_plugin(self, download_url: str) -> dict:
         if not _is_allowed_update_url(download_url):
@@ -2504,7 +2355,7 @@ class Plugin:
                     except OSError:
                         pass
 
-            critical_entries = {"main.py", "package.json", "dist"}
+            critical_entries = {"main.py", "package.json", "dist", "bin"}
             for entry in os.listdir(src_root):
                 if entry in (".git", "__pycache__", ".DS_Store"):
                     continue
@@ -2521,31 +2372,23 @@ class Plugin:
 
                 try:
                     if os.path.isdir(sp):
-                        shutil.copytree(
+                        _copy_tree_safe(
                             sp,
                             dp,
-                            dirs_exist_ok=True,
-                            symlinks=True,
-                            copy_function=shutil.copyfile,
+                            is_root=is_root,
+                            dir_uid=dir_uid,
+                            dir_gid=dir_gid,
+                            force_exec=(entry == "bin"),
                         )
-                        if is_root:
-                            _chown_tree(dp, dir_uid, dir_gid)
                     else:
-                        shutil.copyfile(sp, dp)
-                        try:
-                            shutil.copymode(sp, dp)
-                        except OSError:
-                            pass
-                        if is_root:
-                            try:
-                                os.lchown(dp, dir_uid, dir_gid)
-                            except OSError:
-                                pass
+                        src_mode = stat.S_IMODE(os.stat(sp).st_mode) or 0o644
+                        _atomic_install_file(sp, dp, src_mode, dir_uid, dir_gid, is_root)
                 except PermissionError:
                     if entry in critical_entries:
                         raise
                     decky.logger.warning(f"Skipping read-only entry during self-update: {entry}")
 
+            _ensure_bundled_runtime()
             new_version = _get_local_plugin_version()
             decky.logger.info(f"Plugin updated to version {new_version}")
             return {"ok": True, "version": new_version, "error": ""}
@@ -2595,17 +2438,40 @@ class Plugin:
 
     def _write_json(self, path: str, data: dict):
         os.makedirs(decky.DECKY_PLUGIN_SETTINGS_DIR, exist_ok=True)
+        try:
+            os.chmod(decky.DECKY_PLUGIN_SETTINGS_DIR, 0o755)
+        except OSError:
+            pass
         with open(path, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
+        try:
+            os.chmod(path, 0o644)
+        except OSError:
+            pass
 
     async def load_settings(self) -> dict:
         data = self._read_json(SETTINGS_FILE, DEFAULT_SETTINGS)
         defaults = dict(DEFAULT_SETTINGS["defaults"])
         if isinstance(data.get("defaults"), dict):
             defaults.update(data["defaults"])
+        raw_non_games = data.get("nonGameAppIds")
+        non_game_ids = []
+        if isinstance(raw_non_games, list):
+            seen = set()
+            for item in raw_non_games:
+                if isinstance(item, int) and not isinstance(item, bool):
+                    if item not in seen:
+                        seen.add(item)
+                        non_game_ids.append(item)
+                elif isinstance(item, str) and item.isdigit():
+                    val = int(item)
+                    if val not in seen:
+                        seen.add(val)
+                        non_game_ids.append(val)
         return {
             "selectedColId": data.get("selectedColId", DEFAULT_SETTINGS["selectedColId"]),
             "selectedAppId": data.get("selectedAppId", DEFAULT_SETTINGS["selectedAppId"]),
+            "nonGameAppIds": non_game_ids,
             "defaults": defaults,
         }
 
@@ -2626,9 +2492,26 @@ class Plugin:
         backups = self._read_json(BACKUP_FILE, {})
         return backups.get(appid, "")
 
+    async def get_all_backups(self) -> dict:
+        return self._read_json(BACKUP_FILE, {})
+
     async def clear_backup(self, appid: str) -> bool:
         backups = self._read_json(BACKUP_FILE, {})
         if appid in backups:
             del backups[appid]
+            self._write_json(BACKUP_FILE, backups)
+        return True
+
+    async def clear_backups(self, appids: list) -> bool:
+        if not isinstance(appids, list):
+            return False
+        backups = self._read_json(BACKUP_FILE, {})
+        changed = False
+        for appid in appids:
+            key = str(appid)
+            if key in backups:
+                del backups[key]
+                changed = True
+        if changed:
             self._write_json(BACKUP_FILE, backups)
         return True

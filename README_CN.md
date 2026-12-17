@@ -5,14 +5,14 @@
 
 类似 Windows 下 Magpie 的超分辨率功能，在 SteamOS 游玩 Galgame 也能轻松开启超分
 
-通过 Decky Loader 插件与定制版 gamescope 挂载 CuNNy-4x16-NVL 着色器，将低分辨率 Galgame（720p / 1080p）实时超分并自动适配当前显示器分辨率输出（支持 4K / 2K / 1080p 外接显示器及 Steam Deck）
+通过 Decky Loader 插件与定制版 gamescope 挂载 CuNNy NVL 系列着色器（内置 `4x16-NVL`、`8x32-NVL`、`Fast-NVL` 三个模型，可在首页顶部自由切换），将低分辨率 Galgame（720p / 1080p）实时超分并自动适配当前显示器分辨率输出（支持 4K / 2K / 1080p 外接显示器及 Steam Deck）
 
 ---
 
 # 特性
 
 - **不破坏 SteamOS 只读系统**
-  - 所有运行文件均安装在用户目录（~/.local/bin），无需解锁只读分区，不受 SteamOS 系统更新影响
+  - 所有运行文件均内置在 Decky 插件目录中（无需安装到 `~/.local/bin`），无需解锁只读分区，不受 SteamOS 系统更新影响
 
 - **支持游戏模式与非 Steam 游戏**
   - 启动脚本自动处理嵌套 gamescope 环境变量与 xprop 窗口标记，解决非 Steam 游戏在游戏模式下黑屏或无声音的问题
@@ -30,9 +30,9 @@
 - **内置常见 Galgame 引擎与图形接口检测**
   - 自动扫描游戏目录识别引擎及 DirectX 版本（DDraw / D3D8 / D3D9 / D3D11 等），智能推荐是否开启 PROTON_USE_WINED3D=1
 
-- **插件内一键导入、清理与联合更新**
-  - 无需敲命令行，在游戏模式下即可导入运行包、清理安装包与卸载文件
-  - 打开插件时静默检查更新，支持一键按顺序更新 CuNNy 超分环境与插件本体
+- **单包即用与一键更新**
+  - 超分运行文件已内置于插件包中，安装插件即可直接使用，无需额外下载或导入第二份压缩包
+  - 打开插件时静默检查更新，支持插件内一键更新
 
 - **安全备份与还原**
   - 自动备份游戏原有的启动项，随时可一键还原
@@ -43,28 +43,24 @@
 
 请先确保你的 SteamOS 已安装 Decky Loader
 
-1. 前往本仓库的 [Releases](https://github.com/Azuuuma/Decky-Galgame-CuNNy/releases) 页面下载以下两个文件
-   - Decky-Galgame-CuNNy.zip（Decky 插件本体）
-   - CuNNy-4x16-NVL.tar.gz（超分运行包，约 2MB）
+1. 前往本仓库的 [Releases](https://github.com/Azuuuma/Decky-Galgame-CuNNy/releases) 页面下载插件包：
+   - Decky-Galgame-CuNNy.zip（已内置超分运行文件，仅需下载这一个包）
 
-2. 将 CuNNy-4x16-NVL.tar.gz 保留在下载目录 ~/Downloads/ 中（无需手动解压）
-
-3. 切回 SteamOS 游戏模式安装插件
+2. 切回 SteamOS 游戏模式安装插件
    - 打开 Decky 设置，开启开发者模式（Developer Mode）
    - 选择从 ZIP 安装插件（Install Plugin from ZIP），选中 Decky-Galgame-CuNNy.zip 完成安装
 
-4. 在 Decky 侧边栏打开 CuNNy-4x16-NVL 插件，点击顶部的「导入CuNNy」按钮
-   - 若未提前下载运行包，提示未找到安装包后该按钮会自动切换为「下载CuNNy」，再次点击即可在线下载并安装
-
-5. 导入完成后，可按页面提示直接点击「删除压缩包」释放下载目录空间
+3. 安装完成后，直接在 Decky 侧边栏打开 Galgame-CuNNy 插件即可使用，无需再手动导入或下载 CuNNy
 
 ---
 
 # 使用方法
 
-1. **选择游戏**
+1. **选择着色器与游戏**
+   - 在首页顶部「着色器」中可按需切换内置的 `4x16-NVL`（均衡）、`8x32-NVL`（高画质）、`Fast-NVL`（轻量高速）模型
    - 在插件中选择要配置的 Steam 游戏或非 Steam 游戏
    - 若刚下载的游戏未显示，可在游戏列表顶部点击「刷新游戏列表」，选定后插件会记住上次选择的游戏
+   - 在游戏列表中按手柄 `X` 键可将不需要显示的条目移入底部固定的「隐藏」二级菜单；进入「隐藏」后按 `X` 键可随时取消隐藏移回游戏列表
 
 2. **选择原生分辨率和帧率**
    - 大多数 Galgame 使用 1280x720 或 1920x1080，需要自行查找游戏对应的分辨率（选择的分辨率和游戏不符会导致超分无效果）
@@ -76,10 +72,10 @@
 
 4. **应用与还原**
    - 点击「应用」写入启动项，直接启动游戏即可生效
-   - 如需恢复原状，点击「还原」即可
+   - 如需恢复单个游戏原状，点击「还原」即可；如需一次性清除所有使用本插件配置过的启动项，点击「全部还原」（二次确认，不会影响其他游戏的启动项）
 
 5. **插件更新**
-   - 后续如需升级，可在底部的「插件更新」区域直接一键更新（会先更新 CuNNy 超分环境，再更新插件，可能需要手动重启 Steam 客户端才能生效）
+   - 后续如需升级，可在底部的「插件更新」区域直接一键更新插件（可能需要手动重启 Steam 客户端才能生效）
 
 ---
 
@@ -104,18 +100,15 @@ WHITE ALBUM2 及使用同款 Leaf / Aquaplus 引擎（DirectDraw 7 + WMV/WMA 过
 
 # 卸载
 
-- **卸载超分运行文件**
-  - 在插件中点击「删除CuNNy」（二次确认），即可彻底清理 ~/.local/bin/ 下注入的运行文件
-
-- **卸载插件本体**
-  - 在 Decky Loader 插件管理列表中卸载 Decky-Galgame-CuNNy 即可
+- 在卸载前建议先点击「全部还原」，一键恢复所有使用本插件配置过的游戏启动项
+- 在 Decky Loader 插件管理列表中卸载 Galgame-CuNNy 即可（内置超分运行文件会随插件一并移除）
 
 ---
 
 # 兼容性说明
 
-- 预编译的 CuNNy-4x16-NVL.tar.gz 面向较新版本的 SteamOS 构建，同版本或相近版本的 SteamOS 可直接运行，无需本地编译
-- 若未来 SteamOS 大版本更新导致底层系统动态库不兼容，可参考上游源码重新编译替换 ~/.local/bin/gamescope-cunny
+- 插件内预编译的 `bin/gamescope-cunny` 面向较新版本的 SteamOS 构建，同版本或相近版本的 SteamOS 可直接运行，无需本地编译
+- 若未来 SteamOS 大版本更新导致底层系统动态库不兼容，可参考上游源码重新编译替换插件目录中的 `bin/gamescope-cunny`
 
 ---
 

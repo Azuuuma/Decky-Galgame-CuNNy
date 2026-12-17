@@ -1,9 +1,15 @@
 import type { PersistedSettings, PickerOption } from "./types";
 
-export const PLUGIN_NAME = "CuNNy-4x16-NVL";
-export const ROUTE_PATH = "/cunny-4x16-nvl-config";
+export const PLUGIN_NAME = "Galgame-CuNNy";
+export const ROUTE_PATH = "/galgame-cunny-config";
 export const CUSTOM_RES_VALUE = "__custom__";
 export const AUTO_CHECK_COOLDOWN_MS = 3 * 60 * 60 * 1000;
+
+export const SHADER_MODELS: readonly PickerOption<string>[] = [
+  { data: "4x16-NVL", label: "4x16-NVL" },
+  { data: "8x32-NVL", label: "8x32-NVL" },
+  { data: "Fast-NVL", label: "Fast-NVL" },
+];
 
 export const PRESET_RESOLUTIONS: readonly PickerOption<string>[] = [
   // 16:9
@@ -43,7 +49,9 @@ export const FPS_LIMIT_VALUES = ["", "30", "60", "90", "120"] as const;
 
 export const FALLBACK_SETTINGS: PersistedSettings = {
   selectedAppId: null,
+  nonGameAppIds: [],
   defaults: {
+    model: "",
     resolution: "1920 1080",
     lang: "",
     fpsLimit: "60",

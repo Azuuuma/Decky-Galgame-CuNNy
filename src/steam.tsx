@@ -141,17 +141,28 @@ export function isValidResolution(res: string): boolean {
   return w >= 160 && w <= 7680 && h >= 120 && h <= 4320;
 }
 
+export function normalizeShaderModel(raw?: string): string {
+  const key = (raw ?? "").trim().toLowerCase();
+  if (key === "4x16-nvl" || key === "4x16" || key === "cunny-4x16-nvl") return "4x16-NVL";
+  if (key === "8x32-nvl" || key === "8x32" || key === "cunny-8x32-nvl") return "8x32-NVL";
+  if (key === "fast-nvl" || key === "fast" || key === "cunny-fast-nvl") return "Fast-NVL";
+  return "";
+}
+
 export function parseCunnyOptions(cmd: string, fallbackDefaults: DefaultPrefs): DefaultPrefs | null {
   if (!cmd.includes("cunny-run")) return null;
-  const resMatch = cmd.match(/cunny-run\s+(\d+)\s+(\d+)/);
+  const modelMatch = cmd.match(/\bCUNNY_MODEL=([^\s]+)/i);
+  const resMatch = cmd.match(/cunny-run["']?\s+(\d+)\s+(\d+)/);
   const langMatch = cmd.match(/\bLANG=([^\s]+)/);
   const fpsMatch = cmd.match(/\bCUNNY_FPS=(\d+)\b/);
+  const parsedModel = modelMatch ? normalizeShaderModel(modelMatch[1]) : "";
   const parsedFps = fpsMatch
     ? Number(fpsMatch[1]) > 0
       ? String(Number(fpsMatch[1]))
       : ""
     : fallbackDefaults.fpsLimit ? fallbackDefaults.fpsLimit : "60";
   return {
+    model: parsedModel || normalizeShaderModel(fallbackDefaults.model),
     resolution: resMatch ? resMatch[1] + " " + resMatch[2] : fallbackDefaults.resolution,
     lang: langMatch ? langMatch[1] : "",
     fpsLimit: parsedFps,
@@ -160,7 +171,19 @@ export function parseCunnyOptions(cmd: string, fallbackDefaults: DefaultPrefs): 
   };
 }
 
-export function buildLaunchCommand(opts: DefaultPrefs): string {
+export function formatExecutablePath(path: string): string {
+  const trimmed = path.trim();
+  if (!trimmed) return "";
+  if (/\s/.test(trimmed)) {
+    return `"${trimmed.replace(/"/g, '\\"')}"`;
+  }
+  return trimmed;
+}
+
+export function buildLaunchCommand(opts: DefaultPrefs, cunnyPath: string): string {
+  const execPath = formatExecutablePath(cunnyPath);
+  const normalizedModel = normalizeShaderModel(opts.model);
+  if (!execPath || !normalizedModel) return "";
   const parts: string[] = [];
   if (opts.useMangoHud) parts.push("MANGOHUD=1 MANGOHUD_CONFIG=full");
   if (opts.lang) parts.push("LANG=" + opts.lang);
@@ -170,7 +193,7 @@ export function buildLaunchCommand(opts: DefaultPrefs): string {
     parts.push("CUNNY_FPS=0");
   }
   if (opts.useWineD3D) parts.push("PROTON_USE_WINED3D=1");
-  parts.push("~/.local/bin/cunny-run " + opts.resolution.trim() + " %command%");
+  parts.push(`${execPath} ${opts.resolution.trim()} %command%`);
   return parts.join(" ");
 }
 
@@ -221,12 +244,12 @@ export function patchLibraryContextMenu(onSelectApp: (appid: number) => void): (
       if (!container) return ret;
 
       const children: any[] = container.props.children;
-      if (children.some((c: any) => c?.key === "cunny-4x16-nvl-item")) {
+      if (children.some((c: any) => c?.key === "galgame-cunny-item")) {
         return ret;
       }
 
       const item = (
-        <MenuItem key="cunny-4x16-nvl-item" onSelected={() => onSelectApp(appid)}>
+        <MenuItem key="galgame-cunny-item" onSelected={() => onSelectApp(appid)}>
           {PLUGIN_NAME}
         </MenuItem>
       );
