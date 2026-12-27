@@ -8,6 +8,8 @@ import ssl
 import stat
 import subprocess
 import sys
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -25,10 +27,15 @@ import cunny_resolve as resolver
 
 BACKUP_FILE = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "launch_backups.json")
 SETTINGS_FILE = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "settings.json")
+UPDATE_CACHE_FILE = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "update_cache.json")
 LEGACY_PLUGIN_NAMES = ("CuNNy-4x16-NVL",)
 
 GITHUB_REPO = "Azuuuma/Decky-Galgame-CuNNy"
 GITHUB_LATEST_RELEASE_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+DEFAULT_PLUGIN_ASSET_NAME = "Decky-Galgame-CuNNy.zip"
+AUTO_CHECK_COOLDOWN_SEC = 3 * 60 * 60
+MANUAL_CHECK_COOLDOWN_SEC = 30
+RATE_LIMIT_BACKOFF_SEC = 15 * 60
 ALLOWED_UPDATE_URL_PREFIXES = (
     f"https://github.com/{GITHUB_REPO}/",
     "https://objects.githubusercontent.com/",
@@ -37,6 +44,7 @@ ALLOWED_UPDATE_URL_PREFIXES = (
 
 ARCHIVE_EXTS = (".zip",)
 BUNDLED_RUNTIME_FILES = ("cunny-run", "gamescope-cunny", "cunny_resolve.py")
+BUNDLED_EXEC_FILES = frozenset(("cunny-run", "gamescope-cunny"))
 
 DEFAULT_SETTINGS = {
     "selectedAppId": None,
@@ -171,6 +179,18 @@ def _atomic_install_file(src_path: str, dst_path: str, mode: int, uid: int, gid:
             except OSError:
                 pass
         os.replace(tmp_path, dst_path)
+    except PermissionError:
+        # Non-root Decky Loader v4 owns the plugin root directory as root:root 0755
+        # while existing files are deck:deck writable; fall back to in-place overwrite.
+        if os.path.isfile(dst_path) and not os.path.islink(dst_path):
+            with open(src_path, "rb") as fsrc, open(dst_path, "wb") as fdst:
+                shutil.copyfileobj(fsrc, fdst)
+            try:
+                os.chmod(dst_path, mode)
+            except OSError:
+                pass
+        else:
+            raise
     finally:
         if os.path.lexists(tmp_path):
             try:
@@ -179,7 +199,14 @@ def _atomic_install_file(src_path: str, dst_path: str, mode: int, uid: int, gid:
                 pass
 
 
-def _copy_tree_safe(src_dir: str, dst_dir: str, is_root: bool, dir_uid: int, dir_gid: int, force_exec: bool = False):
+def _copy_tree_safe(
+    src_dir: str,
+    dst_dir: str,
+    is_root: bool,
+    dir_uid: int,
+    dir_gid: int,
+    exec_names: frozenset = frozenset(),
+):
     os.makedirs(dst_dir, exist_ok=True)
     if is_root:
         try:
@@ -217,7 +244,10 @@ def _copy_tree_safe(src_dir: str, dst_dir: str, is_root: bool, dir_uid: int, dir
                         pass
             else:
                 src_mode = stat.S_IMODE(os.stat(sp).st_mode)
-                target_mode = 0o755 if force_exec else (src_mode or 0o644)
+                if exec_names:
+                    target_mode = 0o755 if fn in exec_names else 0o644
+                else:
+                    target_mode = src_mode | 0o644
                 _atomic_install_file(sp, dp, target_mode, dir_uid, dir_gid, is_root)
 
 
@@ -351,66 +381,160 @@ def _build_ssl_context():
     return ssl.create_default_context()
 
 
+class _RateLimitError(RuntimeError):
+    """Raised when GitHub returns HTTP 429 or a rate-limit HTTP 403."""
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _http_head_probe(url: str) -> tuple:
+    """Send a single 0-byte HEAD request without following redirects.
+
+    Returns (status_code, location_header).
+    """
+    if shutil.which("curl"):
+        res = subprocess.run(
+            [
+                "curl",
+                "-sS",
+                "-I",
+                "--connect-timeout",
+                "15",
+                "--max-time",
+                "20",
+                "-H",
+                "User-Agent: Decky-Galgame-CuNNy",
+                url,
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode != 0:
+            err = (res.stderr or "").strip() or f"curl exit {res.returncode}"
+            raise RuntimeError(f"Network error: {err}")
+        status = 0
+        location = ""
+        for line in res.stdout.splitlines():
+            line_s = line.strip()
+            if not line_s:
+                continue
+            if line_s.upper().startswith("HTTP/"):
+                parts = line_s.split()
+                if len(parts) >= 2 and parts[1].isdigit():
+                    status = int(parts[1])
+            elif ":" in line_s:
+                k, v = line_s.split(":", 1)
+                if k.strip().lower() == "location":
+                    location = v.strip()
+        return status, location
+
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=_build_ssl_context()),
+        _NoRedirectHandler(),
+    )
+    req = urllib.request.Request(
+        url, method="HEAD", headers={"User-Agent": "Decky-Galgame-CuNNy"}
+    )
+    try:
+        with opener.open(req, timeout=20) as resp:
+            return resp.getcode(), resp.headers.get("Location", "")
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers.get("Location", "")
+
+
 def _http_get_text(url: str) -> str:
     if shutil.which("curl"):
         res = subprocess.run(
             [
                 "curl",
-                "-fsSL",
+                "-sSL",
                 "--connect-timeout",
                 "15",
                 "--max-time",
                 "30",
                 "-H",
                 "User-Agent: Decky-Galgame-CuNNy",
-                url,
-            ],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        return res.stdout
-    req = urllib.request.Request(url, headers={"User-Agent": "Decky-Galgame-CuNNy"})
-    with urllib.request.urlopen(req, timeout=30, context=_build_ssl_context()) as resp:
-        return resp.read().decode("utf-8", errors="ignore")
-
-
-def _http_resolve_final_url(url: str) -> str:
-    if shutil.which("curl"):
-        res = subprocess.run(
-            [
-                "curl",
-                "-fsSL",
-                "-o",
-                "/dev/null",
                 "-w",
-                "%{url_effective}",
-                "--connect-timeout",
-                "15",
-                "--max-time",
-                "30",
-                "-H",
-                "User-Agent: Decky-Galgame-CuNNy",
+                "\n%{http_code}",
                 url,
             ],
             capture_output=True,
             text=True,
-            check=True,
         )
-        return res.stdout.strip()
+        if res.returncode != 0:
+            err = (res.stderr or "").strip() or f"curl exit {res.returncode}"
+            raise RuntimeError(f"Network error: {err}")
+        body, _, code_str = res.stdout.rpartition("\n")
+        status = int(code_str.strip()) if code_str.strip().isdigit() else 0
+        if status == 429 or (status == 403 and "rate limit" in body.lower()):
+            raise _RateLimitError(f"GitHub rate limit reached (HTTP {status}), please try again later")
+        if status < 200 or status >= 300:
+            raise RuntimeError(f"HTTP {status} while fetching {url}")
+        return body
+
     req = urllib.request.Request(url, headers={"User-Agent": "Decky-Galgame-CuNNy"})
-    with urllib.request.urlopen(req, timeout=30, context=_build_ssl_context()) as resp:
-        return resp.geturl()
+    try:
+        with urllib.request.urlopen(req, timeout=30, context=_build_ssl_context()) as resp:
+            return resp.read().decode("utf-8", errors="ignore")
+    except urllib.error.HTTPError as e:
+        if e.code == 429 or e.code == 403:
+            raise _RateLimitError(f"GitHub rate limit reached (HTTP {e.code}), please try again later") from e
+        raise RuntimeError(f"HTTP {e.code} while fetching {url}") from e
 
 
-def _fetch_latest_release_via_web() -> dict:
+def _fetch_latest_release_via_web(current_version: str = "") -> dict:
     latest_url = f"https://github.com/{GITHUB_REPO}/releases/latest"
-    final_url = _http_resolve_final_url(latest_url)
+    status, location = _http_head_probe(latest_url)
+    if status == 429 or status == 403:
+        raise _RateLimitError(f"GitHub rate limit reached (HTTP {status}), please try again later")
+    if status not in (301, 302, 303, 307, 308) or not location:
+        raise RuntimeError(f"Unexpected response (HTTP {status}) from {latest_url}")
+
+    final_url = urllib.parse.urljoin(latest_url, location)
     m = re.search(r"/releases/tag/([^/?#]+)", final_url)
     if not m:
         raise RuntimeError(f"No latest release tag found at {final_url}")
     tag = urllib.parse.unquote(m.group(1))
-    assets_url = f"https://github.com/{GITHUB_REPO}/releases/expanded_assets/{urllib.parse.quote(tag)}"
+    latest = tag.lstrip("vV") or tag
+
+    # Stop after a single 0-byte HEAD request when already up to date.
+    if current_version and not _is_newer_version(latest, current_version):
+        return {
+            "tag_name": tag,
+            "assets": [],
+            "body": "",
+            "html_url": final_url,
+        }
+
+    # Probe the canonical direct ZIP URL with HEAD before scraping expanded_assets HTML.
+    quoted_tag = urllib.parse.quote(tag, safe="")
+    direct_url = (
+        f"https://github.com/{GITHUB_REPO}/releases/download/"
+        f"{quoted_tag}/{DEFAULT_PLUGIN_ASSET_NAME}"
+    )
+    try:
+        d_status, _ = _http_head_probe(direct_url)
+        if d_status in (200, 301, 302, 303, 307, 308):
+            return {
+                "tag_name": tag,
+                "assets": [
+                    {
+                        "name": DEFAULT_PLUGIN_ASSET_NAME,
+                        "browser_download_url": direct_url,
+                    }
+                ],
+                "body": "",
+                "html_url": final_url,
+            }
+    except _RateLimitError:
+        raise
+    except Exception:
+        pass
+
+    assets_url = f"https://github.com/{GITHUB_REPO}/releases/expanded_assets/{quoted_tag}"
     html = _http_get_text(assets_url)
     ext_pat = "|".join(re.escape(ext) for ext in ARCHIVE_EXTS)
     pattern = re.compile(
@@ -444,7 +568,7 @@ def _http_get_json(url: str) -> dict:
         res = subprocess.run(
             [
                 "curl",
-                "-fsSL",
+                "-sSL",
                 "--connect-timeout",
                 "15",
                 "--max-time",
@@ -453,13 +577,24 @@ def _http_get_json(url: str) -> dict:
                 "Accept: application/vnd.github+json",
                 "-H",
                 "User-Agent: Decky-Galgame-CuNNy",
+                "-w",
+                "\n%{http_code}",
                 url,
             ],
             capture_output=True,
             text=True,
-            check=True,
         )
-        return json.loads(res.stdout)
+        if res.returncode != 0:
+            err = (res.stderr or "").strip() or f"curl exit {res.returncode}"
+            raise RuntimeError(f"Network error: {err}")
+        body, _, code_str = res.stdout.rpartition("\n")
+        status = int(code_str.strip()) if code_str.strip().isdigit() else 0
+        if status == 429 or (status == 403 and "rate limit" in body.lower()):
+            raise _RateLimitError(f"GitHub API rate limit reached (HTTP {status}), please try again later")
+        if status < 200 or status >= 300:
+            raise RuntimeError(f"GitHub API returned HTTP {status}")
+        return json.loads(body)
+
     req = urllib.request.Request(
         url,
         headers={
@@ -467,13 +602,20 @@ def _http_get_json(url: str) -> dict:
             "User-Agent": "Decky-Galgame-CuNNy",
         },
     )
-    with urllib.request.urlopen(req, timeout=30, context=_build_ssl_context()) as resp:
-        return json.loads(resp.read().decode("utf-8"))
-
-
-def _fetch_latest_release() -> dict:
     try:
-        return _fetch_latest_release_via_web()
+        with urllib.request.urlopen(req, timeout=30, context=_build_ssl_context()) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        if e.code == 429 or e.code == 403:
+            raise _RateLimitError(f"GitHub API rate limit reached (HTTP {e.code}), please try again later") from e
+        raise RuntimeError(f"GitHub API returned HTTP {e.code}") from e
+
+
+def _fetch_latest_release(current_version: str = "") -> dict:
+    try:
+        return _fetch_latest_release_via_web(current_version)
+    except _RateLimitError:
+        raise
     except Exception:
         return _http_get_json(GITHUB_LATEST_RELEASE_URL)
 
@@ -493,27 +635,45 @@ def _select_plugin_asset(assets: list):
 
 def _http_download_file(url: str, dest_path: str):
     if shutil.which("curl"):
-        subprocess.run(
+        res = subprocess.run(
             [
                 "curl",
-                "-fsSL",
+                "-sSL",
                 "--connect-timeout",
                 "15",
                 "--max-time",
                 "120",
                 "-H",
                 "User-Agent: Decky-Galgame-CuNNy",
+                "-w",
+                "%{http_code}",
                 "-o",
                 dest_path,
                 url,
             ],
-            check=True,
+            capture_output=True,
+            text=True,
         )
+        status_str = (res.stdout or "").strip()
+        status = int(status_str) if status_str.isdigit() else 0
+        if res.returncode != 0:
+            err = (res.stderr or "").strip() or f"curl exit {res.returncode}"
+            raise RuntimeError(f"Download failed: {err}")
+        if status == 429 or status == 403:
+            raise _RateLimitError(f"GitHub rate limit reached (HTTP {status}), please try again later")
+        if status < 200 or status >= 300:
+            raise RuntimeError(f"Download failed (HTTP {status})")
         return
+
     req = urllib.request.Request(url, headers={"User-Agent": "Decky-Galgame-CuNNy"})
-    with urllib.request.urlopen(req, timeout=120, context=_build_ssl_context()) as resp:
-        with open(dest_path, "wb") as f:
-            shutil.copyfileobj(resp, f)
+    try:
+        with urllib.request.urlopen(req, timeout=120, context=_build_ssl_context()) as resp:
+            with open(dest_path, "wb") as f:
+                shutil.copyfileobj(resp, f)
+    except urllib.error.HTTPError as e:
+        if e.code == 429 or e.code == 403:
+            raise _RateLimitError(f"GitHub rate limit reached (HTTP {e.code}), please try again later") from e
+        raise RuntimeError(f"Download failed (HTTP {e.code})") from e
 
 
 def _find_plugin_root(staging_dir: str) -> str:
@@ -588,10 +748,59 @@ class Plugin:
             decky.logger.error(f"get_installed_games failed: {e}")
             return []
 
-    async def check_plugin_update(self) -> dict:
+    async def check_plugin_update(self, force: bool = False) -> dict:
         current = _get_local_plugin_version()
+        now = time.time()
+        cache = self._read_json(UPDATE_CACHE_FILE, {})
+        cached_res = cache.get("result") if isinstance(cache.get("result"), dict) else None
+        checked_at = float(cache.get("checkedAt", 0) or 0)
+        backoff_until = float(cache.get("backoffUntil", 0) or 0)
+
+        def _reuse_cached():
+            if not cached_res or not cached_res.get("ok"):
+                return None
+            latest = str(cached_res.get("latestVersion", "")).strip()
+            has_update = bool(latest and _is_newer_version(latest, current))
+            download_url = str(cached_res.get("downloadUrl", ""))
+            # If a newer version is indicated but no download URL was cached, refetch.
+            if has_update and not download_url:
+                return None
+            return {
+                "ok": True,
+                "currentVersion": current,
+                "latestVersion": latest,
+                "hasUpdate": has_update,
+                "downloadUrl": download_url if has_update else "",
+                "assetName": str(cached_res.get("assetName", "")) if has_update else "",
+                "releaseNotes": str(cached_res.get("releaseNotes", "")),
+                "releaseUrl": str(cached_res.get("releaseUrl", "")),
+                "error": "",
+            }
+
+        cooldown = MANUAL_CHECK_COOLDOWN_SEC if force else AUTO_CHECK_COOLDOWN_SEC
+        if checked_at > 0 and (now - checked_at) < cooldown:
+            reused = _reuse_cached()
+            if reused is not None:
+                return reused
+
+        if not force and now < backoff_until:
+            reused = _reuse_cached()
+            if reused is not None:
+                return reused
+            return {
+                "ok": False,
+                "currentVersion": current,
+                "latestVersion": "",
+                "hasUpdate": False,
+                "downloadUrl": "",
+                "assetName": "",
+                "releaseNotes": "",
+                "releaseUrl": "",
+                "error": "GitHub rate limit backoff active, please try again later",
+            }
+
         try:
-            release = await asyncio.to_thread(_fetch_latest_release)
+            release = await asyncio.to_thread(_fetch_latest_release, current)
             tag = str(release.get("tag_name", "")).strip()
             latest = tag.lstrip("vV") or tag
             assets = release.get("assets") or []
@@ -600,7 +809,7 @@ class Plugin:
             download_url = str(chosen_plugin.get("browser_download_url", "")) if chosen_plugin else ""
             asset_name = str(chosen_plugin.get("name", "")) if chosen_plugin else ""
             has_update = bool(latest and _is_newer_version(latest, current))
-            return {
+            result = {
                 "ok": True,
                 "currentVersion": current,
                 "latestVersion": latest,
@@ -610,6 +819,42 @@ class Plugin:
                 "releaseNotes": str(release.get("body", "")).strip(),
                 "releaseUrl": str(release.get("html_url", "")),
                 "error": "",
+            }
+            try:
+                self._write_json(
+                    UPDATE_CACHE_FILE,
+                    {
+                        "checkedAt": now,
+                        "backoffUntil": 0,
+                        "result": result,
+                    },
+                )
+            except Exception:
+                pass
+            return result
+        except _RateLimitError as e:
+            decky.logger.warning(f"check_plugin_update rate-limited: {e}")
+            try:
+                self._write_json(
+                    UPDATE_CACHE_FILE,
+                    {
+                        "checkedAt": checked_at,
+                        "backoffUntil": now + RATE_LIMIT_BACKOFF_SEC,
+                        "result": cached_res or {},
+                    },
+                )
+            except Exception:
+                pass
+            return {
+                "ok": False,
+                "currentVersion": current,
+                "latestVersion": "",
+                "hasUpdate": False,
+                "downloadUrl": "",
+                "assetName": "",
+                "releaseNotes": "",
+                "releaseUrl": "",
+                "error": str(e),
             }
         except Exception as e:
             decky.logger.error(f"check_plugin_update failed: {e}")
@@ -652,23 +897,14 @@ class Plugin:
             plugin_dir = decky.DECKY_PLUGIN_DIR
             is_root = os.geteuid() == 0
             try:
-                st = os.stat(plugin_dir)
-                dir_uid, dir_gid = st.st_uid, st.st_gid
+                file_uid, file_gid = _get_user_ids()
             except OSError:
-                dir_uid, dir_gid = 0, 0
-
-            new_dist = os.path.join(src_root, "dist")
-            old_dist = os.path.join(plugin_dir, "dist")
-            if os.path.isdir(new_dist) and os.path.isdir(old_dist):
-                for child in os.listdir(old_dist):
-                    cp = os.path.join(old_dist, child)
-                    try:
-                        if os.path.isdir(cp) and not os.path.islink(cp):
-                            shutil.rmtree(cp, ignore_errors=True)
-                        else:
-                            os.remove(cp)
-                    except OSError:
-                        pass
+                file_uid, file_gid = 0, 0
+            try:
+                st = os.stat(plugin_dir)
+                meta_uid, meta_gid = st.st_uid, st.st_gid
+            except OSError:
+                meta_uid, meta_gid = 0, 0
 
             critical_entries = {"main.py", "package.json", "dist", "bin"}
             for entry in os.listdir(src_root):
@@ -685,25 +921,43 @@ class Plugin:
                     except OSError:
                         pass
 
+                if entry == "dist" and os.path.isdir(sp) and os.path.isdir(dp):
+                    for child in os.listdir(dp):
+                        cp = os.path.join(dp, child)
+                        try:
+                            if os.path.isdir(cp) and not os.path.islink(cp):
+                                shutil.rmtree(cp, ignore_errors=True)
+                            else:
+                                os.remove(cp)
+                        except OSError:
+                            pass
+
                 try:
                     if os.path.isdir(sp):
                         _copy_tree_safe(
                             sp,
                             dp,
                             is_root=is_root,
-                            dir_uid=dir_uid,
-                            dir_gid=dir_gid,
-                            force_exec=(entry == "bin"),
+                            dir_uid=file_uid,
+                            dir_gid=file_gid,
+                            exec_names=BUNDLED_EXEC_FILES if entry == "bin" else frozenset(),
                         )
                     else:
-                        src_mode = stat.S_IMODE(os.stat(sp).st_mode) or 0o644
-                        _atomic_install_file(sp, dp, src_mode, dir_uid, dir_gid, is_root)
+                        src_mode = stat.S_IMODE(os.stat(sp).st_mode) | 0o644
+                        target_uid = meta_uid if entry == "plugin.json" else file_uid
+                        target_gid = meta_gid if entry == "plugin.json" else file_gid
+                        _atomic_install_file(sp, dp, src_mode, target_uid, target_gid, is_root)
                 except PermissionError:
                     if entry in critical_entries:
                         raise
                     decky.logger.warning(f"Skipping read-only entry during self-update: {entry}")
 
             _ensure_bundled_runtime()
+            if os.path.lexists(UPDATE_CACHE_FILE):
+                try:
+                    os.unlink(UPDATE_CACHE_FILE)
+                except OSError:
+                    pass
             new_version = _get_local_plugin_version()
             decky.logger.info(f"Plugin updated to version {new_version}")
             return {"ok": True, "version": new_version, "error": ""}

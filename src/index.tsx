@@ -238,7 +238,7 @@ function Content({ lockedAppId }: ContentProps) {
     if (Date.now() - lastAutoCheckAt < AUTO_CHECK_COOLDOWN_MS) return;
     let cancelled = false;
     lastAutoCheckAt = Date.now();
-    checkPluginUpdate()
+    checkPluginUpdate(false)
       .then((res) => {
         if (cancelled) return;
         if (res?.ok && res.hasUpdate) {
@@ -492,7 +492,7 @@ function Content({ lockedAppId }: ContentProps) {
     setCheckingUpdate(true);
     setUpdateMsg("");
     try {
-      const res = await checkPluginUpdate();
+      const res = await checkPluginUpdate(true);
       if (res?.ok) {
         lastAutoCheckAt = Date.now();
         cachedUpdateInfo = res.hasUpdate ? res : null;
