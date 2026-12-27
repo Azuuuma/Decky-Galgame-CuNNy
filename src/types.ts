@@ -1,6 +1,6 @@
 export type UiLang = "en" | "zh" | "ja";
 
-export type ActivePicker = "model" | "game" | "nonGame" | "res" | "lang" | "fps" | null;
+export type ActivePicker = "model" | "game" | "nonGame" | "nestedRes" | "lang" | "fps" | null;
 
 export interface PickerOption<T> {
   data: T;
@@ -17,11 +17,6 @@ export interface EngineDetectResult {
   engine: string;
   dx: string;
   recommendWineD3D: boolean;
-  nativeWidth?: number;
-  nativeHeight?: number;
-  nativeRes?: string;
-  nativeFps?: number;
-  configSource?: string;
 }
 
 export interface CunnyEnvStatus {
@@ -62,10 +57,16 @@ export interface ReloadPluginResult {
 
 export interface DefaultPrefs {
   model: string;
-  resolution: string;
+  nestedRes: string;
   lang: string;
   fpsLimit: string;
-  useMangoHud: boolean;
+  useWineD3D: boolean;
+}
+
+export interface ParsedLaunchOptions {
+  nestedRes: string;
+  lang: string;
+  fpsLimit: string;
   useWineD3D: boolean;
 }
 

@@ -7,7 +7,6 @@ export interface PickerFieldProps<T> {
   label?: ReactNode;
   options: readonly PickerOption<T>[];
   selectedValue: T;
-  displayOverride?: string;
   fallbackLabel?: string;
   onOpen: () => void;
   disabled?: boolean;
@@ -18,14 +17,13 @@ export function PickerField<T>({
   label,
   options,
   selectedValue,
-  displayOverride,
   fallbackLabel,
   onOpen,
   disabled,
   containerRef,
 }: PickerFieldProps<T>) {
   const current = options.find((o) => o.data === selectedValue);
-  const displayLabel = displayOverride ?? (current ? current.label : fallbackLabel ?? "(none)");
+  const displayLabel = current ? current.label : fallbackLabel ?? "(none)";
 
   return (
     <div ref={containerRef} style={{ width: "100%" }}>

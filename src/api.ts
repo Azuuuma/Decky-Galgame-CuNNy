@@ -15,7 +15,6 @@ export function notify(opts: { title: string; body?: string }) {
 
 export const detectGameEngine = callable<[appid: string], EngineDetectResult>("detect_game_engine");
 export const getInstalledGames = callable<[], BackendInstalledApp[]>("get_installed_games");
-export const getPluginVersion = callable<[], string>("get_plugin_version");
 export const checkPluginUpdate = callable<[], PluginUpdateInfo>("check_plugin_update");
 export const updatePlugin = callable<[download_url: string], PluginUpdateApplyResult>("update_plugin");
 export const reloadPlugin = callable<[], ReloadPluginResult>("reload_plugin");

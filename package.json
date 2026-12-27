@@ -1,34 +1,35 @@
 {
   "name": "galgame-cunny-decky",
-  "version": "0.0.6",
-  "description": "A template to quickly create decky plugins from scratch, based on TypeScript and webpack",
+  "version": "0.0.7",
+  "description": "One-click CuNNy super-resolution upscaling for Visual Novels on SteamOS",
   "type": "module",
   "scripts": {
     "build": "rollup -c",
-    "watch": "rollup -c -w",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "watch": "rollup -c -w"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/SteamDeckHomebrew/decky-plugin-template.git"
+    "url": "git+https://github.com/Azuuuma/Decky-Galgame-CuNNy.git"
   },
   "keywords": [
     "decky",
     "plugin",
-    "plugin-template",
+    "galgame",
+    "visual-novel",
+    "gamescope",
+    "cunny",
     "steam-deck",
-    "deck"
+    "steamos"
   ],
   "author": "Azuuuma",
   "license": "GPL-3.0",
   "bugs": {
-    "url": "https://github.com/SteamDeckHomebrew/decky-plugin-template/issues"
+    "url": "https://github.com/Azuuuma/Decky-Galgame-CuNNy/issues"
   },
-  "homepage": "https://github.com/SteamDeckHomebrew/decky-plugin-template#readme",
+  "homepage": "https://github.com/Azuuuma/Decky-Galgame-CuNNy#readme",
   "devDependencies": {
     "@decky/rollup": "^1.0.2",
     "@decky/ui": "^4.11.0",
-    "@rollup/rollup-linux-x64-musl": "^4.53.3",
     "@types/react": "19.1.1",
     "@types/react-dom": "19.1.1",
     "@types/webpack": "^5.28.5",

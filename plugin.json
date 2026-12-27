@@ -1,7 +1,7 @@
 {
   "name": "Galgame-CuNNy",
   "author": "Azuuuma",
-  "flags": [],
+  "flags": ["root"],
   "api_version": 1,
   "publish": {
     "tags": ["galgame", "upscaling", "gamescope", "cunny"],

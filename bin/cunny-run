@@ -1,12 +1,27 @@
 #!/bin/bash
-if [ "$#" -lt 2 ]; then
-  echo "Usage: cunny-run <width> <height> <command...>" >&2
+set -u
+
+if [ "$#" -lt 1 ]; then
+  echo "Usage: cunny-run [<width> <height>] <command...>" >&2
   exit 1
 fi
 
-W_IN="$1"
-H_IN="$2"
-shift 2
+EXPLICIT_W=""
+EXPLICIT_H=""
+
+# Support bare "cunny-run <cmd...>" (default) as well as legacy "auto" or explicit "<W> <H>" arguments
+if [ "$1" = "auto" ]; then
+  shift 1
+elif [ "$#" -ge 3 ] && [[ "$1" =~ ^[0-9]+$ ]] && [[ "$2" =~ ^[0-9]+$ ]]; then
+  EXPLICIT_W="$1"
+  EXPLICIT_H="$2"
+  shift 2
+fi
+
+if [ "$#" -lt 1 ]; then
+  echo "Usage: cunny-run [<width> <height>] <command...>" >&2
+  exit 1
+fi
 
 SCRIPT_PATH="${BASH_SOURCE[0]}"
 if command -v readlink >/dev/null 2>&1; then
@@ -14,90 +29,27 @@ if command -v readlink >/dev/null 2>&1; then
   [ -n "$RESOLVED_PATH" ] && SCRIPT_PATH="$RESOLVED_PATH"
 fi
 SCRIPT_DIR="$(cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd)"
+PLUGIN_ROOT="$(dirname -- "$SCRIPT_DIR")"
 GAMESCOPE_BIN="${SCRIPT_DIR}/gamescope-cunny"
+RESOLVER_PY="${SCRIPT_DIR}/cunny_resolve.py"
 
 if [ ! -x "$GAMESCOPE_BIN" ]; then
   echo "Error: gamescope-cunny not found or not executable at $GAMESCOPE_BIN" >&2
   exit 1
 fi
 
-# Global shader model: read from plugin settings.json first, falling back to CUNNY_MODEL env var
-PLUGIN_ROOT="$(dirname -- "$SCRIPT_DIR")"
-PLUGIN_FOLDER="$(basename -- "$PLUGIN_ROOT")"
-INFERRED_DECKY_HOME="$(dirname -- "$(dirname -- "$PLUGIN_ROOT")")"
-DECKY_BASE="${DECKY_HOME:-${HOME}/homebrew}"
-
-SETTINGS_MODEL=""
-SETTINGS_FILE_USED=""
-if command -v python3 >/dev/null 2>&1; then
-  SETTINGS_INFO="$(python3 - \
-    "${INFERRED_DECKY_HOME}/settings/${PLUGIN_FOLDER}/settings.json" \
-    "${DECKY_BASE}/settings/${PLUGIN_FOLDER}/settings.json" \
-    "${INFERRED_DECKY_HOME}/settings/Decky-Galgame-CuNNy/settings.json" \
-    "${DECKY_BASE}/settings/Decky-Galgame-CuNNy/settings.json" \
-    "${INFERRED_DECKY_HOME}/settings/Galgame-CuNNy/settings.json" \
-    "${DECKY_BASE}/settings/Galgame-CuNNy/settings.json" << 'PY_MODEL'
-import json, os, sys
-seen = set()
-for p in sys.argv[1:]:
-    ap = os.path.abspath(p)
-    if ap in seen:
-        continue
-    seen.add(ap)
-    if not os.path.isfile(ap):
-        continue
-    try:
-        with open(ap, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        m = (data.get("defaults") or {}).get("model")
-        model = m.strip() if isinstance(m, str) else ""
-        print(f"{model}\t{ap}")
-        break
-    except Exception:
-        pass
-PY_MODEL
-)"
-  if [ -n "$SETTINGS_INFO" ]; then
-    SETTINGS_MODEL="${SETTINGS_INFO%%$'\t'*}"
-    SETTINGS_FILE_USED="${SETTINGS_INFO#*$'\t'}"
-  fi
+# Detect Desktop Mode vs SteamOS Gaming Mode
+IS_DESKTOP=0
+if pgrep -x plasmashell >/dev/null 2>&1 || [ "${XDG_CURRENT_DESKTOP:-}" = "KDE" ]; then
+  IS_DESKTOP=1
+elif [ -n "${XDG_CURRENT_DESKTOP:-}" ] && [ "${XDG_CURRENT_DESKTOP}" != "gamescope" ] && [ "${XDG_SESSION_DESKTOP:-}" != "gamescope-wayland" ]; then
+  IS_DESKTOP=1
 fi
 
-if [ -n "${CUNNY_MODEL_FORCE:-}" ]; then
-  MODEL_RAW="$CUNNY_MODEL_FORCE"
-  MODEL_SOURCE="force"
-elif [ -n "$SETTINGS_MODEL" ]; then
-  MODEL_RAW="$SETTINGS_MODEL"
-  MODEL_SOURCE="settings"
-elif [ -n "${CUNNY_MODEL:-}" ]; then
-  MODEL_RAW="$CUNNY_MODEL"
-  MODEL_SOURCE="env"
-else
-  MODEL_RAW="4x16-NVL"
-  MODEL_SOURCE="fallback"
-fi
-MODEL_KEY="$(printf '%s' "$MODEL_RAW" | tr '[:upper:]' '[:lower:]')"
-case "$MODEL_KEY" in
-  8x32-nvl|8x32|cunny-8x32-nvl)
-    MODEL_LABEL="8x32-NVL"
-    FILTER_NAME="cunny-8x32-nvl"
-    ;;
-  fast-nvl|fast|cunny-fast-nvl)
-    MODEL_LABEL="Fast-NVL"
-    FILTER_NAME="cunny-fast-nvl"
-    ;;
-  *)
-    MODEL_LABEL="4x16-NVL"
-    FILTER_NAME="cunny-4x16-nvl"
-    ;;
-esac
-
-# Optional FPS cap via CUNNY_FPS environment variable (unset defaults to 60; 0 = unlimited)
+# Optional FPS cap via CUNNY_FPS environment variable (unset defaults to 60; 0 or empty = unlimited)
 FPS_LIMIT="60"
 if [ "${CUNNY_FPS+x}" = "x" ]; then
-  if [ "$CUNNY_FPS" = "0" ]; then
-    FPS_LIMIT=""
-  elif [ -z "$CUNNY_FPS" ]; then
+  if [ "$CUNNY_FPS" = "0" ] || [ -z "$CUNNY_FPS" ]; then
     FPS_LIMIT=""
   elif [[ "$CUNNY_FPS" =~ ^[1-9][0-9]*$ ]]; then
     FPS_LIMIT="${CUNNY_FPS}"
@@ -115,107 +67,118 @@ if [ -n "$FPS_LIMIT" ]; then
   fi
   FPS_ENV+=("DXVK_FRAME_RATE=${FPS_LIMIT}")
   FPS_ARGS+=("-r" "$FPS_LIMIT")
+else
+  # Unlimited mode: paint immediately on client commits and avoid forced FIFO VSync throttling
+  FPS_ENV+=(
+    "CUNNY_UNCAPPED=1"
+    "MESA_VK_WSI_PRESENT_MODE=mailbox"
+    "vblank_mode=0"
+  )
 fi
 
-# Auto-detect active display resolution (W_OUT / H_OUT) for both Desktop and Gaming Mode
-RES_OUT=$(python3 - << 'PY_RES'
-import glob, os, re, subprocess
+# Resolve global shader model, active display output resolution, and AppID
+MODEL_LABEL="4x16-NVL"
+FILTER_NAME="cunny-4x16-nvl"
+MODEL_SOURCE="fallback"
+SETTINGS_FILE_USED="none"
+W_OUT="1920"
+H_OUT="1080"
+RESOLVED_APPID="${SteamAppId:-0}"
 
-def read_text(path):
-    with open(path, "r", encoding="utf-8", errors="ignore") as f:
-        return f.read()
+if command -v python3 >/dev/null 2>&1 && [ -f "$RESOLVER_PY" ]; then
+  RESOLVE_CMD=(python3 "$RESOLVER_PY" resolve --plugin-root "$PLUGIN_ROOT")
+  [ "$IS_DESKTOP" = "1" ] && RESOLVE_CMD+=(--desktop)
+  [ -n "${SteamAppId:-}" ] && RESOLVE_CMD+=(--appid "$SteamAppId")
+  [ -n "${SteamGameId:-}" ] && RESOLVE_CMD+=(--gameid "$SteamGameId")
 
-def from_drm():
-    ext, edp = None, None
-    for st in sorted(glob.glob("/sys/class/drm/card*-*/status")):
-        try:
-            if read_text(st).strip() != "connected":
-                continue
-            d = os.path.dirname(st)
-            en = os.path.join(d, "enabled")
-            if os.path.isfile(en) and read_text(en).strip() != "enabled":
-                continue
-            mp = os.path.join(d, "modes")
-            if not os.path.isfile(mp):
-                continue
-            lines = read_text(mp).splitlines()
-            first_line = lines[0].strip() if lines else ""
-            m = re.match(r"(\d{3,5})x(\d{3,5})", first_line)
-            if not m:
-                continue
-            w, h = int(m.group(1)), int(m.group(2))
-            if "edp" in d.lower():
-                if w < h:
-                    w, h = h, w
-                edp = (w, h)
-            elif ext is None or w * h > ext[0] * ext[1]:
-                ext = (w, h)
-        except Exception:
-            pass
-    return ext or edp
-
-def from_xrandr(disp):
-    env = os.environ.copy()
-    if disp:
-        env["DISPLAY"] = disp
-    try:
-        out = subprocess.check_output(
-            ["xrandr", "--current"], env=env, stderr=subprocess.DEVNULL, text=True, timeout=2
-        )
-        modes = re.findall(r"\b(\d{3,5})x(\d{3,5})\b[^\n]*\*", out)
-        if modes:
-            return max(((int(a), int(b)) for a, b in modes), key=lambda x: x[0] * x[1])
-        m = re.search(r"current\s+(\d{3,5})\s*x\s*(\d{3,5})", out)
-        if m:
-            return int(m.group(1)), int(m.group(2))
-    except Exception:
-        pass
-    return None
-
-w, h = from_drm() or from_xrandr(":0") or from_xrandr(os.environ.get("DISPLAY", "")) or (1920, 1080)
-print(f"{w} {h}")
-PY_RES
-)
-W_OUT=${RES_OUT% *}
-H_OUT=${RES_OUT#* }
-W_OUT=${W_OUT:-1920}
-H_OUT=${H_OUT:-1080}
-
-if pgrep -x plasmashell >/dev/null 2>&1 || [ "${XDG_CURRENT_DESKTOP:-}" = "KDE" ]; then
-  echo "MODE=desktop MODEL=${MODEL_LABEL} FILTER=${FILTER_NAME} MODEL_SOURCE=${MODEL_SOURCE} SETTINGS_FILE=${SETTINGS_FILE_USED:-none} AUTO_OUT=${W_OUT}x${H_OUT} FPS=${FPS_LIMIT:-unlimited} SESSION=${XDG_SESSION_TYPE:-unknown} WAYLAND=${WAYLAND_DISPLAY:-none}" > /tmp/cunny-run.log
-  if [ -n "${WAYLAND_DISPLAY:-}" ]; then
-    exec env LD_PRELOAD="" RADV_DEBUG=syncshaders ENABLE_GAMESCOPE_WSI=0 \
-      MESA_VK_WSI_PRESENT_MODE=fifo vblank_mode=3 \
-      ${FPS_ENV[@]+"${FPS_ENV[@]}"} \
-      "$GAMESCOPE_BIN" -w "$W_IN" -h "$H_IN" -W "$W_OUT" -H "$H_OUT" ${FPS_ARGS[@]+"${FPS_ARGS[@]}"} -f \
-      --force-composition --disable-color-management --backend wayland --filter "$FILTER_NAME" -- "$@" 2> /tmp/cunny-run-err.log
-  else
-    exec env LD_PRELOAD="" RADV_DEBUG=syncshaders ENABLE_GAMESCOPE_WSI=0 SDL_VIDEODRIVER=x11 \
-      MESA_VK_WSI_PRESENT_MODE=fifo vblank_mode=3 \
-      ${FPS_ENV[@]+"${FPS_ENV[@]}"} \
-      "$GAMESCOPE_BIN" -w "$W_IN" -h "$H_IN" -W "$W_OUT" -H "$H_OUT" ${FPS_ARGS[@]+"${FPS_ARGS[@]}"} -f \
-      --force-composition --disable-color-management --backend sdl --filter "$FILTER_NAME" -- "$@" 2> /tmp/cunny-run-err.log
+  RESOLVED_INFO="$("${RESOLVE_CMD[@]}" 2>/dev/null || true)"
+  if [ -n "$RESOLVED_INFO" ]; then
+    IFS=$'\t' read -r \
+      MODEL_LABEL FILTER_NAME MODEL_SOURCE SETTINGS_FILE_USED \
+      W_OUT H_OUT RESOLVED_APPID \
+      <<< "$RESOLVED_INFO"
   fi
 fi
 
-APPID="${SteamAppId:-0}"
+W_OUT="${W_OUT:-1920}"
+H_OUT="${H_OUT:-1080}"
+
+NESTED_ARGS=()
+NESTED_LOG="auto"
+if [ -n "$EXPLICIT_W" ] && [ -n "$EXPLICIT_H" ]; then
+  NESTED_ARGS=("-w" "$EXPLICIT_W" "-h" "$EXPLICIT_H")
+  NESTED_LOG="${EXPLICIT_W}x${EXPLICIT_H}"
+else
+  AUTO_NESTED="${CUNNY_AUTO_NESTED:-}"
+  if [ "$AUTO_NESTED" = "off" ] || [ "$AUTO_NESTED" = "none" ] || [ "$AUTO_NESTED" = "0" ]; then
+    NESTED_LOG="auto(uncapped)"
+  elif [[ "$AUTO_NESTED" =~ ^([0-9]+)x([0-9]+)$ ]]; then
+    NESTED_ARGS=("-w" "${BASH_REMATCH[1]}" "-h" "${BASH_REMATCH[2]}")
+    NESTED_LOG="auto(${BASH_REMATCH[1]}x${BASH_REMATCH[2]})"
+  elif [[ "$W_OUT" =~ ^[0-9]+$ ]] && [[ "$H_OUT" =~ ^[0-9]+$ ]] && { [ "$W_OUT" -gt 1280 ] || [ "$H_OUT" -gt 800 ]; }; then
+    # Default to 720p nested XWayland virtual display on >800p displays (1080p/2K/4K)
+    # so 720p Galgames render natively for crisp CuNNy upscaling; higher-res titles can set CUNNY_AUTO_NESTED.
+    NESTED_ARGS=("-w" "1280" "-h" "720")
+    NESTED_LOG="auto(1280x720)"
+  fi
+fi
+
+CUNNY_MAX_W="${CUNNY_MAX_INPUT_WIDTH:-1984}"
+CUNNY_MAX_H="${CUNNY_MAX_INPUT_HEIGHT:-1280}"
+if [ "${#NESTED_ARGS[@]}" -eq 4 ]; then
+  REQ_MAX_W=$(( NESTED_ARGS[1] + 64 ))
+  REQ_MAX_H=$(( NESTED_ARGS[3] + 80 ))
+  [ "$REQ_MAX_W" -gt 3840 ] && REQ_MAX_W=3840
+  [ "$REQ_MAX_H" -gt 2160 ] && REQ_MAX_H=2160
+  [ -z "${CUNNY_MAX_INPUT_WIDTH:-}" ] && [ "$REQ_MAX_W" -gt "$CUNNY_MAX_W" ] && CUNNY_MAX_W="$REQ_MAX_W"
+  [ -z "${CUNNY_MAX_INPUT_HEIGHT:-}" ] && [ "$REQ_MAX_H" -gt "$CUNNY_MAX_H" ] && CUNNY_MAX_H="$REQ_MAX_H"
+fi
+CUNNY_ENV=(
+  "CUNNY_MAX_INPUT_WIDTH=${CUNNY_MAX_W}"
+  "CUNNY_MAX_INPUT_HEIGHT=${CUNNY_MAX_H}"
+  "GAMESCOPE_MANGOAPP_SOCKET_DISABLE=1"
+)
+
+COMMON_GS_ARGS=(
+  ${NESTED_ARGS[@]+"${NESTED_ARGS[@]}"}
+  -W "$W_OUT" -H "$H_OUT"
+  ${FPS_ARGS[@]+"${FPS_ARGS[@]}"}
+  -f --force-composition --disable-color-management
+  --filter "$FILTER_NAME"
+)
+
+if [ "$IS_DESKTOP" = "1" ]; then
+  echo "MODE=desktop MODEL=${MODEL_LABEL} FILTER=${FILTER_NAME} MODEL_SOURCE=${MODEL_SOURCE} SETTINGS_FILE=${SETTINGS_FILE_USED:-none} NESTED=${NESTED_LOG} MAX_IN=${CUNNY_MAX_W}x${CUNNY_MAX_H} AUTO_OUT=${W_OUT}x${H_OUT} FPS=${FPS_LIMIT:-unlimited} SESSION=${XDG_SESSION_TYPE:-unknown} WAYLAND=${WAYLAND_DISPLAY:-none}" > /tmp/cunny-run.log
+  if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+    exec env LD_PRELOAD="" ENABLE_GAMESCOPE_WSI=0 \
+      "${CUNNY_ENV[@]}" \
+      ${FPS_ENV[@]+"${FPS_ENV[@]}"} \
+      "$GAMESCOPE_BIN" "${COMMON_GS_ARGS[@]}" --backend wayland -- "$@" 2> /tmp/cunny-run-err.log
+  else
+    exec env LD_PRELOAD="" ENABLE_GAMESCOPE_WSI=0 SDL_VIDEODRIVER=x11 \
+      "${CUNNY_ENV[@]}" \
+      ${FPS_ENV[@]+"${FPS_ENV[@]}"} \
+      "$GAMESCOPE_BIN" "${COMMON_GS_ARGS[@]}" --backend sdl -- "$@" 2> /tmp/cunny-run-err.log
+  fi
+fi
+
+APPID="${RESOLVED_APPID:-0}"
 IS_NON_STEAM=0
 if [ "$APPID" = "0" ] || [ -z "$APPID" ] || [ "$APPID" -ge 2147483648 ] 2>/dev/null; then
   IS_NON_STEAM=1
-  if [ "$APPID" = "0" ] || [ -z "$APPID" ]; then
-    [ -n "${SteamGameId:-}" ] && APPID=$(python3 -c 'import sys; print(int(sys.argv[1]) >> 32)' "$SteamGameId" 2>/dev/null || echo 0)
-  fi
 fi
 
 {
-  echo "MODE=gamemode MODEL=${MODEL_LABEL} FILTER=${FILTER_NAME} MODEL_SOURCE=${MODEL_SOURCE} SETTINGS_FILE=${SETTINGS_FILE_USED:-none} AUTO_OUT=${W_OUT}x${H_OUT} FPS=${FPS_LIMIT:-unlimited} DISPLAY=${DISPLAY:-} SteamAppId=${SteamAppId:-} SteamGameId=${SteamGameId:-} IS_NON_STEAM=$IS_NON_STEAM INIT_APPID=$APPID"
+  echo "MODE=gamemode MODEL=${MODEL_LABEL} FILTER=${FILTER_NAME} MODEL_SOURCE=${MODEL_SOURCE} SETTINGS_FILE=${SETTINGS_FILE_USED:-none} NESTED=${NESTED_LOG} MAX_IN=${CUNNY_MAX_W}x${CUNNY_MAX_H} AUTO_OUT=${W_OUT}x${H_OUT} FPS=${FPS_LIMIT:-unlimited} DISPLAY=${DISPLAY:-} SteamAppId=${SteamAppId:-} SteamGameId=${SteamGameId:-} IS_NON_STEAM=$IS_NON_STEAM INIT_APPID=$APPID"
   xprop -d :0 -root GAMESCOPECTRL_BASELAYER_APPID 2>&1
 } > /tmp/cunny-run.log
 
 if [ "$IS_NON_STEAM" = "1" ]; then
+  PARENT_PID="$$"
   (
     TARGET_DISP="${DISPLAY:-:1}"
     for i in $(seq 1 40); do
+      kill -0 "$PARENT_PID" 2>/dev/null || exit 0
       ROOT_ID=$(xprop -d :0 -root GAMESCOPECTRL_BASELAYER_APPID 2>/dev/null | grep -oE '[0-9]+' | grep -vE '^(769|413091|0)$' | head -n 1)
       TAG_ID="${ROOT_ID:-$APPID}"
       if xprop -d "$TARGET_DISP" -name "gamescope" -f STEAM_GAME 32c -set STEAM_GAME "$TAG_ID" 2>/dev/null; then
@@ -236,8 +199,7 @@ if [ "$IS_NON_STEAM" = "1" ]; then
   ) &
 fi
 
-exec env RADV_DEBUG=syncshaders ENABLE_GAMESCOPE_WSI=0 SDL_VIDEODRIVER=x11 \
-  MESA_VK_WSI_PRESENT_MODE=fifo vblank_mode=3 \
+exec env ENABLE_GAMESCOPE_WSI=0 SDL_VIDEODRIVER=x11 \
+  "${CUNNY_ENV[@]}" \
   ${FPS_ENV[@]+"${FPS_ENV[@]}"} \
-  "$GAMESCOPE_BIN" -w "$W_IN" -h "$H_IN" -W "$W_OUT" -H "$H_OUT" ${FPS_ARGS[@]+"${FPS_ARGS[@]}"} -f \
-  --force-composition --disable-color-management --backend sdl --filter "$FILTER_NAME" -- "$@" 2> /tmp/cunny-run-err.log
+  "$GAMESCOPE_BIN" "${COMMON_GS_ARGS[@]}" --backend sdl -- "$@" 2> /tmp/cunny-run-err.log

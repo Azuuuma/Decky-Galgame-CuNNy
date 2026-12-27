@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { ButtonItem, Focusable, PanelSection, PanelSectionRow } from "@decky/ui";
-import { FaCheck, FaChevronRight, FaEyeSlash, FaSync } from "react-icons/fa";
+import { FaCheck, FaChevronRight, FaEyeSlash } from "react-icons/fa";
 
 export interface PickerViewItem {
   key: string;
@@ -22,13 +22,9 @@ export interface PickerViewFooterLink {
 export interface PickerViewProps {
   title: string;
   items: PickerViewItem[];
-  showRefresh?: boolean;
-  refreshing?: boolean;
-  refreshLabel?: string;
-  refreshingLabel?: string;
-  onRefresh?: () => void;
   emptyText?: string;
   footerLink?: PickerViewFooterLink;
+  footerNotes?: readonly string[];
   centerLabels?: boolean;
   initialFocusKey?: string | null;
   onInitialFocusConsumed?: () => void;
@@ -48,19 +44,14 @@ function focusElementInBox(box: HTMLDivElement | null | undefined) {
 export function PickerView({
   title,
   items,
-  showRefresh,
-  refreshing,
-  refreshLabel,
-  refreshingLabel,
-  onRefresh,
   emptyText,
   footerLink,
+  footerNotes,
   centerLabels,
   initialFocusKey,
   onInitialFocusConsumed,
 }: PickerViewProps) {
   const itemRefs = useRef<Record<string, HTMLDivElement | null>>({});
-  const refreshRef = useRef<HTMLDivElement | null>(null);
   const footerRef = useRef<HTMLDivElement | null>(null);
   const pendingFocusKeyRef = useRef<string | null>(null);
   const didInitialFocusRef = useRef<boolean>(false);
@@ -73,28 +64,24 @@ export function PickerView({
         items.find((i) => i.selected)?.key ??
         items[0]?.key ??
         footerLink?.key ??
-        (showRefresh && onRefresh ? "__refresh__" : null);
+        null;
     }
     if (!key) return;
     pendingFocusKeyRef.current = null;
     const timer = setTimeout(() => {
-      if (key === "__refresh__") {
-        focusElementInBox(refreshRef.current);
-      } else if (footerLink && key === footerLink.key) {
+      if (footerLink && key === footerLink.key) {
         focusElementInBox(footerRef.current);
       } else if (itemRefs.current[key]) {
         focusElementInBox(itemRefs.current[key]);
       } else if (footerRef.current) {
         focusElementInBox(footerRef.current);
-      } else {
-        focusElementInBox(refreshRef.current);
       }
       if (initialFocusKey) {
         onInitialFocusConsumed?.();
       }
     }, 40);
     return () => clearTimeout(timer);
-  }, [items, footerLink, showRefresh, onRefresh, initialFocusKey, onInitialFocusConsumed]);
+  }, [items, footerLink, initialFocusKey, onInitialFocusConsumed]);
 
   const handleSecondaryAction = (idx: number, item: PickerViewItem) => {
     if (!item.onSecondaryAction) return;
@@ -104,30 +91,15 @@ export function PickerView({
       pendingFocusKeyRef.current = items[idx - 1].key;
     } else if (footerLink) {
       pendingFocusKeyRef.current = footerLink.key;
-    } else {
-      pendingFocusKeyRef.current = "__refresh__";
     }
     item.onSecondaryAction();
   };
 
   return (
     <PanelSection title={title}>
-      {showRefresh && onRefresh && (
-        <PanelSectionRow>
-          <div ref={refreshRef} style={{ width: "100%" }}>
-            <ButtonItem layout="below" disabled={refreshing} onClick={onRefresh}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: "8px" }}>
-                <FaSync />
-                <span>{refreshing ? refreshingLabel : refreshLabel}</span>
-              </div>
-            </ButtonItem>
-          </div>
-        </PanelSectionRow>
-      )}
-
       {items.length === 0 && emptyText && (
         <PanelSectionRow>
-          <div style={{ fontSize: "12px", opacity: 0.75, padding: "8px 2px" }}>
+          <div style={{ fontSize: "12px", opacity: 0.85, lineHeight: 1.35, padding: "10px 0" }}>
             {emptyText}
           </div>
         </PanelSectionRow>
@@ -237,6 +209,20 @@ export function PickerView({
                 </div>
               </div>
             </ButtonItem>
+          </div>
+        </PanelSectionRow>
+      )}
+
+      {footerNotes && footerNotes.length > 0 && (
+        <PanelSectionRow>
+          <div className="cunny-note-box">
+            <div style={{ fontSize: "12px", opacity: 0.85, lineHeight: 1.35, wordBreak: "break-word" }}>
+              {footerNotes.map((line, i) => (
+                <div key={i} style={i > 0 ? { marginTop: "6px" } : undefined}>
+                  {line}
+                </div>
+              ))}
+            </div>
           </div>
         </PanelSectionRow>
       )}

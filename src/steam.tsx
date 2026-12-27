@@ -1,6 +1,6 @@
 import { MenuItem, afterPatch, findInReactTree, findModuleChild } from "@decky/ui";
-import { PLUGIN_NAME } from "./constants";
-import type { BackendInstalledApp, DefaultPrefs, SimpleApp } from "./types";
+import { DEFAULT_SHADER_MODEL, PLUGIN_NAME } from "./constants";
+import type { BackendInstalledApp, DefaultPrefs, ParsedLaunchOptions, SimpleApp } from "./types";
 
 export function isSupportedGameType(appType: any): boolean {
   return appType === 1 || appType === 8 || appType === 1073741824;
@@ -20,7 +20,7 @@ export function isAppInstalledLocally(a: any): boolean {
   return false;
 }
 
-// Load all installed Steam games + Non-Steam games from Steam client stores
+// Load all installed Steam games and Non-Steam shortcuts from Steam client stores
 export function loadInstalledAppsFromStore(): SimpleApp[] {
   const store = (window as any).collectionStore;
   const appStore = (window as any).appStore;
@@ -34,7 +34,7 @@ export function loadInstalledAppsFromStore(): SimpleApp[] {
     }
   };
 
-  // 1. Steam's built-in "Installed Locally" collection
+  // 1. Steam built-in "Installed Locally" collection
   const localGames =
     store?.localGamesCollection?.allApps ??
     store?.GetCollection?.("local-games")?.allApps ??
@@ -53,7 +53,7 @@ export function loadInstalledAppsFromStore(): SimpleApp[] {
     }
   }
 
-  // 3. appStore.m_mapApps fallback (often reflects newly downloaded games earlier than collectionStore)
+  // 3. appStore.m_mapApps fallback (often reflects newly downloaded games earlier)
   const mapApps = appStore?.m_mapApps;
   if (mapApps && typeof mapApps.forEach === "function") {
     mapApps.forEach((a: any) => {
@@ -115,7 +115,8 @@ export function fetchCurrentLaunchOptions(appid: number): Promise<string> {
     }
     let resolved = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const handle = SteamClient.Apps.RegisterForAppDetails(appid, (details: any) => {
+    let handle: any = null;
+    handle = SteamClient.Apps.RegisterForAppDetails(appid, (details: any) => {
       if (!resolved) {
         resolved = true;
         if (timer !== null) clearTimeout(timer);
@@ -123,6 +124,10 @@ export function fetchCurrentLaunchOptions(appid: number): Promise<string> {
         resolve(details?.strLaunchOptions ?? "");
       }
     });
+    if (resolved) {
+      handle?.unregister?.();
+      return;
+    }
     timer = setTimeout(() => {
       if (!resolved) {
         resolved = true;
@@ -133,40 +138,46 @@ export function fetchCurrentLaunchOptions(appid: number): Promise<string> {
   });
 }
 
-export function isValidResolution(res: string): boolean {
-  const m = res.trim().match(/^(\d+)\s+(\d+)$/);
-  if (!m) return false;
-  const w = Number(m[1]);
-  const h = Number(m[2]);
-  return w >= 160 && w <= 7680 && h >= 120 && h <= 4320;
-}
-
 export function normalizeShaderModel(raw?: string): string {
   const key = (raw ?? "").trim().toLowerCase();
   if (key === "4x16-nvl" || key === "4x16" || key === "cunny-4x16-nvl") return "4x16-NVL";
   if (key === "8x32-nvl" || key === "8x32" || key === "cunny-8x32-nvl") return "8x32-NVL";
   if (key === "fast-nvl" || key === "fast" || key === "cunny-fast-nvl") return "Fast-NVL";
-  return "";
+  return DEFAULT_SHADER_MODEL;
 }
 
-export function parseCunnyOptions(cmd: string, fallbackDefaults: DefaultPrefs): DefaultPrefs | null {
+export function normalizeNestedRes(raw?: string): string {
+  const key = (raw ?? "").trim().toLowerCase();
+  if (key === "1440p" || key === "2560x1440") return "1440P";
+  if (key === "1080p" || key === "1920x1080") return "1080P";
+  return "720P";
+}
+
+export function parseCunnyOptions(
+  cmd: string,
+  fallbackDefaults: DefaultPrefs
+): ParsedLaunchOptions | null {
   if (!cmd.includes("cunny-run")) return null;
-  const modelMatch = cmd.match(/\bCUNNY_MODEL=([^\s]+)/i);
-  const resMatch = cmd.match(/cunny-run["']?\s+(\d+)\s+(\d+)/);
-  const langMatch = cmd.match(/\bLANG=([^\s]+)/);
+  const nestedMatch = cmd.match(/\bCUNNY_AUTO_NESTED=["']?([^\s"']+)["']?/i);
+  const langMatch = cmd.match(/\bLANG=["']?([^\s"']+)["']?/);
   const fpsMatch = cmd.match(/\bCUNNY_FPS=(\d+)\b/);
-  const parsedModel = modelMatch ? normalizeShaderModel(modelMatch[1]) : "";
+  const parsedNestedRes = nestedMatch
+    ? normalizeNestedRes(nestedMatch[1])
+    : /\bcunny-run["']?\s+2560\s+1440\b/.test(cmd)
+    ? "1440P"
+    : /\bcunny-run["']?\s+1920\s+1080\b/.test(cmd)
+    ? "1080P"
+    : "720P";
   const parsedFps = fpsMatch
     ? Number(fpsMatch[1]) > 0
       ? String(Number(fpsMatch[1]))
       : ""
-    : fallbackDefaults.fpsLimit ? fallbackDefaults.fpsLimit : "60";
+    : fallbackDefaults.fpsLimit || "60";
+
   return {
-    model: parsedModel || normalizeShaderModel(fallbackDefaults.model),
-    resolution: resMatch ? resMatch[1] + " " + resMatch[2] : fallbackDefaults.resolution,
+    nestedRes: parsedNestedRes,
     lang: langMatch ? langMatch[1] : "",
     fpsLimit: parsedFps,
-    useMangoHud: /\bMANGOHUD=1\b/.test(cmd),
     useWineD3D: /\bPROTON_USE_WINED3D=1\b/.test(cmd),
   };
 }
@@ -182,18 +193,26 @@ export function formatExecutablePath(path: string): string {
 
 export function buildLaunchCommand(opts: DefaultPrefs, cunnyPath: string): string {
   const execPath = formatExecutablePath(cunnyPath);
-  const normalizedModel = normalizeShaderModel(opts.model);
-  if (!execPath || !normalizedModel) return "";
+  if (!execPath) return "";
   const parts: string[] = [];
-  if (opts.useMangoHud) parts.push("MANGOHUD=1 MANGOHUD_CONFIG=full");
-  if (opts.lang) parts.push("LANG=" + opts.lang);
+  if (opts.lang) {
+    parts.push("LANG=" + opts.lang);
+    if (opts.lang === "ja_JP.UTF-8") {
+      parts.push("TZ=Asia/Tokyo");
+    }
+  }
   if (opts.fpsLimit && Number(opts.fpsLimit) > 0) {
     parts.push("CUNNY_FPS=" + opts.fpsLimit);
   } else {
     parts.push("CUNNY_FPS=0");
   }
+  if (opts.nestedRes === "1080P") {
+    parts.push("CUNNY_AUTO_NESTED=1920x1080");
+  } else if (opts.nestedRes === "1440P") {
+    parts.push("CUNNY_AUTO_NESTED=2560x1440");
+  }
   if (opts.useWineD3D) parts.push("PROTON_USE_WINED3D=1");
-  parts.push(`${execPath} ${opts.resolution.trim()} %command%`);
+  parts.push(`${execPath} %command%`);
   return parts.join(" ");
 }
 

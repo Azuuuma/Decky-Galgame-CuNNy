@@ -5,7 +5,6 @@ import {
   Navigation,
   PanelSection,
   PanelSectionRow,
-  TextField,
   ToggleField,
   staticClasses,
 } from "@decky/ui";
@@ -20,7 +19,6 @@ import {
   getAllBackups,
   getBackup,
   getInstalledGames,
-  getPluginVersion,
   loadSettings,
   notify,
   reloadPlugin,
@@ -33,14 +31,12 @@ import { PickerView } from "./components/PickerView";
 import type { PickerViewFooterLink, PickerViewItem } from "./components/PickerView";
 import {
   AUTO_CHECK_COOLDOWN_MS,
-  CUSTOM_RES_VALUE,
   FALLBACK_SETTINGS,
   FPS_LIMIT_VALUES,
   LOCALE_VALUES,
+  NESTED_RES_OPTIONS,
   PLUGIN_NAME,
   PLUGIN_STYLES,
-  PRESET_RESOLUTIONS,
-  PRESET_RES_VALUES,
   ROUTE_PATH,
   SHADER_MODELS,
 } from "./constants";
@@ -50,9 +46,9 @@ import {
   buildLaunchCommand,
   fetchCurrentLaunchOptions,
   getAppDisplayName,
-  isValidResolution,
   loadInstalledAppsFromStore,
   mergeWithBackendApps,
+  normalizeNestedRes,
   normalizeShaderModel,
   parseCunnyOptions,
   patchLibraryContextMenu,
@@ -82,8 +78,12 @@ let cachedUpdateInfo: PluginUpdateInfo | null = null;
 let lastAutoCheckAt = 0;
 let lastAutoNotifiedVersion = "";
 
+function formatVersion(raw?: string): string {
+  return (raw ?? "").trim().replace(/^v/i, "");
+}
+
 function formatUpdateBanner(info: PluginUpdateInfo, t: TranslationDict): string {
-  return `${t.updateAvailable}: v${info.latestVersion}`;
+  return `${t.updateAvailable}: ${formatVersion(info.latestVersion)}`;
 }
 
 interface ContentProps {
@@ -128,36 +128,26 @@ function Content({ lockedAppId }: ContentProps) {
   const [selectedAppId, setSelectedAppId] = useState<number | null>(
     lockedAppId ?? cachedSettings.selectedAppId
   );
-  const [currentCmd, setCurrentCmd] = useState<string>("");
 
-  const [defaults, setDefaults] = useState<DefaultPrefs>(cachedSettings.defaults);
+  useEffect(() => {
+    if (lockedAppId != null) {
+      setSelectedAppId(lockedAppId);
+    }
+  }, [lockedAppId]);
+  const [currentCmd, setCurrentCmd] = useState<string>("");
+  const [launchOptsReady, setLaunchOptsReady] = useState<boolean>(false);
+
   const [shaderModel, setShaderModel] = useState<string>(cachedSettings.defaults.model);
-  const [resolution, setResolution] = useState<string>(cachedSettings.defaults.resolution);
-  const [isCustomRes, setIsCustomRes] = useState<boolean>(
-    !PRESET_RES_VALUES.has(cachedSettings.defaults.resolution)
-  );
-  const [customWidth, setCustomWidth] = useState<string>(
-    PRESET_RES_VALUES.has(cachedSettings.defaults.resolution)
-      ? ""
-      : cachedSettings.defaults.resolution.split(/\s+/)[0] || ""
-  );
-  const [customHeight, setCustomHeight] = useState<string>(
-    PRESET_RES_VALUES.has(cachedSettings.defaults.resolution)
-      ? ""
-      : cachedSettings.defaults.resolution.split(/\s+/)[1] || ""
-  );
+  const [nestedRes, setNestedRes] = useState<string>(cachedSettings.defaults.nestedRes);
   const [lang, setLang] = useState<string>(cachedSettings.defaults.lang);
   const [fpsLimit, setFpsLimit] = useState<string>(cachedSettings.defaults.fpsLimit);
-  const [useMangoHud, setUseMangoHud] = useState<boolean>(cachedSettings.defaults.useMangoHud);
   const [useWineD3D, setUseWineD3D] = useState<boolean>(cachedSettings.defaults.useWineD3D);
 
   const [engineInfo, setEngineInfo] = useState<EngineDetectResult | null>(null);
   const [cunnyInstalled, setCunnyInstalled] = useState<boolean>(cachedCunnyInstalled);
   const [cunnyPath, setCunnyPath] = useState<string>(cachedCunnyPath);
-  const [refreshingGames, setRefreshingGames] = useState<boolean>(false);
   const [confirmRestoreAll, setConfirmRestoreAll] = useState<boolean>(false);
   const [restoringAll, setRestoringAll] = useState<boolean>(false);
-  const [pluginVersion, setPluginVersion] = useState<string>("");
   const [checkingUpdate, setCheckingUpdate] = useState<boolean>(false);
   const [updatingPlugin, setUpdatingPlugin] = useState<boolean>(false);
   const [updateInfo, setUpdateInfo] = useState<PluginUpdateInfo | null>(cachedUpdateInfo);
@@ -170,27 +160,11 @@ function Content({ lockedAppId }: ContentProps) {
     cachedUpdateInfo?.hasUpdate ? formatUpdateBanner(cachedUpdateInfo, t) : ""
   );
 
-  const defaultsRef = useRef<DefaultPrefs>(defaults);
-  defaultsRef.current = defaults;
+  const defaultsRef = useRef<DefaultPrefs>(cachedSettings.defaults);
   const nonGameAppIdsRef = useRef<number[]>(nonGameAppIds);
   nonGameAppIdsRef.current = nonGameAppIds;
   const selectedAppIdRef = useRef<number | null>(selectedAppId);
   selectedAppIdRef.current = selectedAppId;
-
-  const applyRes = useCallback((val: string) => {
-    const normalized = val.trim().replace(/\s+/g, " ");
-    setResolution(normalized);
-    if (PRESET_RES_VALUES.has(normalized)) {
-      setIsCustomRes(false);
-      setCustomWidth("");
-      setCustomHeight("");
-    } else {
-      const parts = normalized.split(" ");
-      setCustomWidth(parts[0] || "");
-      setCustomHeight(parts[1] || "");
-      setIsCustomRes(true);
-    }
-  }, []);
 
   const refreshCunnyEnv = useCallback(() => {
     checkCunnyEnv()
@@ -208,15 +182,10 @@ function Content({ lockedAppId }: ContentProps) {
       });
   }, []);
 
-  // Initial environment, plugin version, and persisted settings load
+  // Load runtime environment and persisted settings on mount
   useEffect(() => {
     let cancelled = false;
     refreshCunnyEnv();
-    getPluginVersion()
-      .then((v) => {
-        if (!cancelled && v) setPluginVersion(v);
-      })
-      .catch(() => {});
 
     loadSettings()
       .then((saved) => {
@@ -238,17 +207,17 @@ function Content({ lockedAppId }: ContentProps) {
             ...FALLBACK_SETTINGS.defaults,
             ...(saved.defaults || {}),
             model: normalizeShaderModel(saved.defaults?.model),
+            nestedRes: normalizeNestedRes(saved.defaults?.nestedRes),
           },
         };
         cachedSettings = merged;
+        defaultsRef.current = merged.defaults;
         nonGameAppIdsRef.current = savedNonGameIds;
         setNonGameAppIds(savedNonGameIds);
-        setDefaults(merged.defaults);
         setShaderModel(merged.defaults.model);
-        applyRes(merged.defaults.resolution);
+        setNestedRes(merged.defaults.nestedRes);
         setLang(merged.defaults.lang);
         setFpsLimit(merged.defaults.fpsLimit);
-        setUseMangoHud(merged.defaults.useMangoHud);
         setUseWineD3D(merged.defaults.useWineD3D);
         if (lockedAppId == null) {
           setSelectedAppId(merged.selectedAppId);
@@ -262,7 +231,7 @@ function Content({ lockedAppId }: ContentProps) {
     return () => {
       cancelled = true;
     };
-  }, [lockedAppId, refreshCunnyEnv, applyRes]);
+  }, [lockedAppId, refreshCunnyEnv]);
 
   // Silently check for updates when opening plugin UI (with cooldown)
   useEffect(() => {
@@ -272,7 +241,6 @@ function Content({ lockedAppId }: ContentProps) {
     checkPluginUpdate()
       .then((res) => {
         if (cancelled) return;
-        if (res?.currentVersion) setPluginVersion(res.currentVersion);
         if (res?.ok && res.hasUpdate) {
           cachedUpdateInfo = res;
           setUpdateInfo(res);
@@ -320,11 +288,10 @@ function Content({ lockedAppId }: ContentProps) {
     [lockedAppId]
   );
 
-  const persistDefaultModel = useCallback(
-    (nextModel: string) => {
-      const nextDefaults: DefaultPrefs = { ...defaultsRef.current, model: nextModel };
+  const persistDefaultPref = useCallback(
+    <K extends keyof DefaultPrefs>(key: K, value: DefaultPrefs[K]) => {
+      const nextDefaults: DefaultPrefs = { ...defaultsRef.current, [key]: value };
       defaultsRef.current = nextDefaults;
-      setDefaults(nextDefaults);
       const next: PersistedSettings = {
         selectedAppId: lockedAppId != null ? cachedSettings.selectedAppId : selectedAppIdRef.current,
         nonGameAppIds: [...nonGameAppIdsRef.current],
@@ -379,7 +346,6 @@ function Content({ lockedAppId }: ContentProps) {
 
   const refreshInstalledApps = useCallback(async () => {
     if (lockedAppId != null) return;
-    setRefreshingGames(true);
     const pickDefaultApp = (list: SimpleApp[]) => {
       const nonGameSetNow = new Set(nonGameAppIdsRef.current);
       const firstGame = list.find((a) => !nonGameSetNow.has(a.appid));
@@ -423,12 +389,10 @@ function Content({ lockedAppId }: ContentProps) {
           return pickDefaultApp(storeApps);
         });
       }
-    } finally {
-      setRefreshingGames(false);
     }
   }, [lockedAppId]);
 
-  // Load all installed games for QAM mode and listen for Steam app changes
+  // Load all installed games for QAM mode and listen for Steam library updates
   useEffect(() => {
     if (lockedAppId != null || !settingsLoaded) return;
     refreshInstalledApps();
@@ -455,10 +419,12 @@ function Content({ lockedAppId }: ContentProps) {
     };
   }, [lockedAppId, settingsLoaded, refreshInstalledApps]);
 
-  // Coordinated game-switch sync: load existing launch options & detect game engine without race conditions
+  // Coordinated game-switch sync: load existing launch options & detect engine without races
   useEffect(() => {
     if (!settingsLoaded || selectedAppId == null) {
       setEngineInfo(null);
+      setCurrentCmd("");
+      setLaunchOptsReady(false);
       return;
     }
 
@@ -468,33 +434,35 @@ function Content({ lockedAppId }: ContentProps) {
     let pendingRecommendWineD3D = false;
 
     setEngineInfo(null);
+    setCurrentCmd("");
+    setLaunchOptsReady(false);
 
     fetchCurrentLaunchOptions(selectedAppId)
       .then((cmd) => {
         if (cancelled) return;
         launchOptsLoaded = true;
         setCurrentCmd(cmd);
+        setLaunchOptsReady(true);
         const parsed = parseCunnyOptions(cmd, defaultsRef.current);
         if (parsed) {
           hasExistingCunny = true;
-          applyRes(parsed.resolution);
+          setNestedRes(parsed.nestedRes);
           setLang(parsed.lang);
           setFpsLimit(parsed.fpsLimit);
-          setUseMangoHud(parsed.useMangoHud);
           setUseWineD3D(parsed.useWineD3D);
         } else {
           hasExistingCunny = false;
           const d = defaultsRef.current;
-          applyRes(d.resolution);
+          setNestedRes(d.nestedRes);
           setLang(d.lang);
           setFpsLimit(d.fpsLimit);
-          setUseMangoHud(d.useMangoHud);
           setUseWineD3D(pendingRecommendWineD3D ? true : d.useWineD3D);
         }
       })
       .catch(() => {
         if (!cancelled) {
           launchOptsLoaded = true;
+          setLaunchOptsReady(true);
         }
       });
 
@@ -517,7 +485,7 @@ function Content({ lockedAppId }: ContentProps) {
     return () => {
       cancelled = true;
     };
-  }, [selectedAppId, settingsLoaded, applyRes]);
+  }, [selectedAppId, settingsLoaded]);
 
   const handleCheckUpdate = async () => {
     if (checkingUpdate || updatingPlugin) return;
@@ -525,7 +493,6 @@ function Content({ lockedAppId }: ContentProps) {
     setUpdateMsg("");
     try {
       const res = await checkPluginUpdate();
-      if (res?.currentVersion) setPluginVersion(res.currentVersion);
       if (res?.ok) {
         lastAutoCheckAt = Date.now();
         cachedUpdateInfo = res.hasUpdate ? res : null;
@@ -535,7 +502,7 @@ function Content({ lockedAppId }: ContentProps) {
           setUpdateMsg(msg);
           notify({ title: t.pluginUpdateTitle, body: msg });
         } else {
-          const msg = `${t.upToDate} (v${res.currentVersion})`;
+          const msg = `${t.upToDate} (${formatVersion(res.currentVersion)})`;
           setUpdateMsg(msg);
           notify({ title: t.pluginUpdateTitle, body: msg });
         }
@@ -566,7 +533,6 @@ function Content({ lockedAppId }: ContentProps) {
     try {
       const res = await updatePlugin(updateInfo.downloadUrl);
       if (res?.ok) {
-        if (res.version) setPluginVersion(res.version);
         const rel = await reloadPlugin().catch(() => ({
           ok: false,
           restarting: false,
@@ -591,12 +557,6 @@ function Content({ lockedAppId }: ContentProps) {
     }
   };
 
-  // Full Galgame 16:9 / 16:10 / 4:3 preset list, with Custom resolution fixed at the bottom
-  const resOptions = useMemo<PickerOption<string>[]>(
-    () => [...PRESET_RESOLUTIONS, { data: CUSTOM_RES_VALUE, label: t.customRes }],
-    [t]
-  );
-
   const langOptions = useMemo<PickerOption<string>[]>(
     () => [
       { data: "", label: t.langDefault },
@@ -614,49 +574,25 @@ function Content({ lockedAppId }: ContentProps) {
     [t]
   );
 
-  const effectiveResolution = useMemo(() => {
-    if (isCustomRes) {
-      const w = customWidth.trim();
-      const h = customHeight.trim();
-      return w && h ? `${w} ${h}` : "";
-    }
-    return resolution;
-  }, [isCustomRes, customWidth, customHeight, resolution]);
-
-  const hasSelectedShader = useMemo(
-    () => Boolean(normalizeShaderModel(shaderModel)),
-    [shaderModel]
-  );
-
-  const hasValidResolution = useMemo(
-    () => isValidResolution(effectiveResolution),
-    [effectiveResolution]
-  );
-
   const generatedCmd = useMemo(() => {
-    if (!hasSelectedShader || !hasValidResolution || !cunnyPath) return "";
+    if (!cunnyPath) return "";
     return buildLaunchCommand(
       {
         model: shaderModel,
-        resolution: effectiveResolution,
+        nestedRes,
         lang,
         fpsLimit,
-        useMangoHud,
         useWineD3D,
       },
       cunnyPath
     );
-  }, [hasSelectedShader, hasValidResolution, cunnyPath, shaderModel, effectiveResolution, lang, fpsLimit, useMangoHud, useWineD3D]);
+  }, [cunnyPath, shaderModel, nestedRes, lang, fpsLimit, useWineD3D]);
 
   const handleApply = async () => {
     if (selectedAppId == null) return;
     setConfirmRestoreAll(false);
-    if (!hasSelectedShader) {
-      notify({ title: t.toastFailed, body: t.selectShaderFirst });
-      return;
-    }
-    if (!hasValidResolution || !generatedCmd) {
-      notify({ title: t.toastFailed, body: t.invalidCustomRes });
+    if (!generatedCmd) {
+      notify({ title: t.toastFailed, body: t.envWarningBody });
       return;
     }
     const SteamClient = (window as any).SteamClient;
@@ -665,9 +601,13 @@ function Content({ lockedAppId }: ContentProps) {
       return;
     }
     persistSelectedApp(selectedAppId);
-    await saveBackup(String(selectedAppId), currentCmd);
+    const originalCmd = launchOptsReady
+      ? currentCmd
+      : await fetchCurrentLaunchOptions(selectedAppId);
+    await saveBackup(String(selectedAppId), originalCmd);
     SteamClient.Apps.SetAppLaunchOptions(selectedAppId, generatedCmd);
     setCurrentCmd(generatedCmd);
+    setLaunchOptsReady(true);
     notify({ title: t.toastApplied, body: generatedCmd });
   };
 
@@ -685,11 +625,10 @@ function Content({ lockedAppId }: ContentProps) {
     await clearBackup(String(selectedAppId));
     setCurrentCmd(backup);
     const d = defaultsRef.current;
-    applyRes(d.resolution);
+    setNestedRes(d.nestedRes);
     setLang(d.lang);
     setFpsLimit(d.fpsLimit);
-    setUseMangoHud(d.useMangoHud);
-    setUseWineD3D(d.useWineD3D);
+    setUseWineD3D(engineInfo?.found && engineInfo.recommendWineD3D ? true : d.useWineD3D);
     notify({
       title: t.toastRestored,
       body: backup ? backup : t.toastCleared,
@@ -755,16 +694,15 @@ function Content({ lockedAppId }: ContentProps) {
                 : "";
             SteamClient.Apps.SetAppLaunchOptions(appid, original);
             restoredCount += 1;
-            if (hasBackup) clearedBackupIds.push(key);
+            clearedBackupIds.push(key);
 
             if (appid === selectedAppId) {
               setCurrentCmd(original);
               const d = defaultsRef.current;
-              applyRes(d.resolution);
+              setNestedRes(d.nestedRes);
               setLang(d.lang);
               setFpsLimit(d.fpsLimit);
-              setUseMangoHud(d.useMangoHud);
-              setUseWineD3D(d.useWineD3D);
+              setUseWineD3D(engineInfo?.found && engineInfo.recommendWineD3D ? true : d.useWineD3D);
             }
           } else if (hasBackup) {
             clearedBackupIds.push(key);
@@ -809,22 +747,11 @@ function Content({ lockedAppId }: ContentProps) {
       ? installedApps.map((a) => ({ data: a.appid, label: a.display_name }))
       : [{ data: -1, label: t.noGames }];
 
-  const customResDisplay =
-    isCustomRes && customWidth && customHeight
-      ? `${t.customRes} (${customWidth}x${customHeight})`
-      : undefined;
-
   const detectedSummary = useMemo(() => {
     if (!engineInfo?.found) return "";
     const parts: string[] = [];
     if (engineInfo.engine) parts.push(engineInfo.engine);
     if (engineInfo.dx) parts.push(engineInfo.dx);
-    if (engineInfo.nativeRes) {
-      const resText = engineInfo.nativeRes.replace(/\s+/, "x");
-      parts.push(engineInfo.nativeFps ? `${resText}@${engineInfo.nativeFps}FPS` : resText);
-    } else if (engineInfo.nativeFps) {
-      parts.push(`${engineInfo.nativeFps}FPS`);
-    }
     const detail = parts.join(" / ");
     const rec = engineInfo.recommendWineD3D ? t.detectRecOn : t.detectRecOff;
     return `${t.detectPrefix}: ${detail} - ${rec}`;
@@ -844,9 +771,9 @@ function Content({ lockedAppId }: ContentProps) {
   let pickerProps: {
     title: string;
     items: PickerViewItem[];
-    showRefresh?: boolean;
     emptyText?: string;
     footerLink?: PickerViewFooterLink;
+    footerNotes?: readonly string[];
     centerLabels?: boolean;
   } | null = null;
   if (activePicker === "model") {
@@ -859,7 +786,7 @@ function Content({ lockedAppId }: ContentProps) {
         selected: opt.data === shaderModel,
         onPick: () => {
           setShaderModel(opt.data);
-          persistDefaultModel(opt.data);
+          persistDefaultPref("model", opt.data);
           setActivePicker(null);
         },
       })),
@@ -867,7 +794,6 @@ function Content({ lockedAppId }: ContentProps) {
   } else if (activePicker === "game") {
     pickerProps = {
       title: t.game,
-      showRefresh: true,
       emptyText: installedApps.length > 0 ? t.allMovedToNonGame : t.noGames,
       items: gameApps.map((app) => ({
         key: String(app.appid),
@@ -888,7 +814,8 @@ function Content({ lockedAppId }: ContentProps) {
         count: nonGameApps.length,
         hasSelected: selectedAppId != null && nonGameSet.has(selectedAppId),
         onOpen: () => {
-          setPickerInitialFocusKey(nonGameApps[0] ? String(nonGameApps[0].appid) : "__refresh__");
+          refreshInstalledApps();
+          setPickerInitialFocusKey(nonGameApps[0] ? String(nonGameApps[0].appid) : null);
           setActivePicker("nonGame");
         },
       },
@@ -896,7 +823,6 @@ function Content({ lockedAppId }: ContentProps) {
   } else if (activePicker === "nonGame") {
     pickerProps = {
       title: t.nonGameApps,
-      showRefresh: true,
       emptyText: t.noNonGameApps,
       items: nonGameApps.map((app) => ({
         key: String(app.appid),
@@ -912,28 +838,17 @@ function Content({ lockedAppId }: ContentProps) {
         secondaryActionDescription: t.moveToGames,
       })),
     };
-  } else if (activePicker === "res") {
+  } else if (activePicker === "nestedRes") {
     pickerProps = {
-      title: t.nativeRes,
+      title: t.nestedRes,
       centerLabels: true,
-      items: resOptions.map((opt) => ({
+      footerNotes: [t.nestedResNote],
+      items: NESTED_RES_OPTIONS.map((opt) => ({
         key: opt.data,
         label: opt.label,
-        selected:
-          opt.data === CUSTOM_RES_VALUE ? isCustomRes : !isCustomRes && opt.data === resolution,
+        selected: opt.data === nestedRes,
         onPick: () => {
-          if (opt.data === CUSTOM_RES_VALUE) {
-            if (!isCustomRes) {
-              setCustomWidth("");
-              setCustomHeight("");
-            }
-            setIsCustomRes(true);
-          } else {
-            setIsCustomRes(false);
-            setCustomWidth("");
-            setCustomHeight("");
-            setResolution(opt.data);
-          }
+          setNestedRes(opt.data);
           setActivePicker(null);
         },
       })),
@@ -988,13 +903,9 @@ function Content({ lockedAppId }: ContentProps) {
           <PickerView
             title={pickerProps.title}
             items={pickerProps.items}
-            showRefresh={pickerProps.showRefresh}
-            refreshing={refreshingGames}
-            refreshLabel={t.refreshGames}
-            refreshingLabel={t.refreshingGames}
-            onRefresh={refreshInstalledApps}
             emptyText={pickerProps.emptyText}
             footerLink={pickerProps.footerLink}
+            footerNotes={pickerProps.footerNotes}
             centerLabels={pickerProps.centerLabels}
             initialFocusKey={pickerInitialFocusKey}
             onInitialFocusConsumed={() => setPickerInitialFocusKey(null)}
@@ -1005,7 +916,7 @@ function Content({ lockedAppId }: ContentProps) {
           {!cunnyInstalled && (
             <PanelSection title={t.envWarningTitle}>
               <PanelSectionRow>
-                <div style={{ fontSize: "12px", color: "#ff6b6b" }}>{t.envWarningBody}</div>
+                <div style={{ fontSize: "12px", lineHeight: 1.35, padding: "10px 0", color: "#ff6b6b" }}>{t.envWarningBody}</div>
               </PanelSectionRow>
             </PanelSection>
           )}
@@ -1041,7 +952,6 @@ function Content({ lockedAppId }: ContentProps) {
                 label={<span style={{ fontWeight: 700 }}>{t.shaderModel}</span>}
                 options={SHADER_MODELS}
                 selectedValue={shaderModel}
-                fallbackLabel={t.selectShader}
                 containerRef={(el) => {
                   pickerRefs.current.model = el;
                 }}
@@ -1068,71 +978,15 @@ function Content({ lockedAppId }: ContentProps) {
 
             <PanelSectionRow>
               <PickerField
-                label={t.nativeRes}
-                options={resOptions}
-                selectedValue={isCustomRes ? CUSTOM_RES_VALUE : resolution}
-                displayOverride={customResDisplay}
+                label={t.nestedRes}
+                options={NESTED_RES_OPTIONS}
+                selectedValue={nestedRes}
                 containerRef={(el) => {
-                  pickerRefs.current.res = el;
+                  pickerRefs.current.nestedRes = el;
                 }}
-                onOpen={() => setActivePicker("res")}
+                onOpen={() => setActivePicker("nestedRes")}
               />
             </PanelSectionRow>
-
-            {isCustomRes && (
-              <PanelSectionRow>
-                <Focusable
-                  className="cunny-custom-res-row"
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "8px",
-                    width: "100%",
-                    padding: "10px 0",
-                    borderBottom: "1px solid rgba(255, 255, 255, 0.15)",
-                  }}
-                >
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <TextField
-                      mustBeNumeric
-                      style={{ textAlign: "center" }}
-                      value={customWidth}
-                      onChange={(e) => {
-                        const v = e.target.value.replace(/\D/g, "");
-                        setCustomWidth(v);
-                        if (v && customHeight) setResolution(`${v} ${customHeight}`);
-                      }}
-                    />
-                  </div>
-                  <span style={{ flexShrink: 0, fontSize: "16px" }}>x</span>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <TextField
-                      mustBeNumeric
-                      style={{ textAlign: "center" }}
-                      value={customHeight}
-                      onChange={(e) => {
-                        const v = e.target.value.replace(/\D/g, "");
-                        setCustomHeight(v);
-                        if (customWidth && v) setResolution(`${customWidth} ${v}`);
-                      }}
-                    />
-                  </div>
-                </Focusable>
-              </PanelSectionRow>
-            )}
-
-            {engineInfo?.nativeRes && (
-              <PanelSectionRow>
-                <ButtonItem
-                  layout="below"
-                  onClick={() => {
-                    if (engineInfo.nativeRes) applyRes(engineInfo.nativeRes);
-                  }}
-                >
-                  {`${t.fillDetectedRes} (${engineInfo.nativeRes.replace(/\s+/, "x")})`}
-                </ButtonItem>
-              </PanelSectionRow>
-            )}
 
             <PanelSectionRow>
               <PickerField
@@ -1161,21 +1015,12 @@ function Content({ lockedAppId }: ContentProps) {
 
             <PanelSectionRow>
               <ToggleField
-                label="MANGOHUD=1"
-                description={t.useMangoHudDesc}
-                checked={useMangoHud}
-                onChange={setUseMangoHud}
-              />
-            </PanelSectionRow>
-
-            <PanelSectionRow>
-              <ToggleField
                 label="PROTON_USE_WINED3D=1"
                 description={
                   <span>
                     {t.wineD3DDesc}
                     {detectedSummary && (
-                      <span style={{ display: "block", marginTop: "4px" }}>{detectedSummary}</span>
+                      <span style={{ display: "block", marginTop: "6px" }}>{detectedSummary}</span>
                     )}
                   </span>
                 }
@@ -1186,20 +1031,11 @@ function Content({ lockedAppId }: ContentProps) {
 
             <PanelSectionRow>
               <div className="cunny-preview-box">
-                <div style={{ fontSize: "16px", marginBottom: "8px" }}>{t.previewActions}</div>
-                <div style={{ fontSize: "11px", wordBreak: "break-all", opacity: 0.85 }}>
+                <div style={{ fontSize: "16px", lineHeight: 1.15, marginBottom: "8px" }}>{t.previewActions}</div>
+                <div style={{ fontSize: "12px", lineHeight: 1.35, wordBreak: "break-all", opacity: 0.85 }}>
                   <div>
-                    <span>{t.current}</span>
-                    {currentCmd || t.empty}
-                  </div>
-                  <div style={{ marginTop: "6px" }}>
                     <span>{t.pending}</span>
-                    {generatedCmd ||
-                      (!hasSelectedShader
-                        ? t.selectShaderFirst
-                        : !hasValidResolution
-                        ? t.invalidCustomRes
-                        : t.empty)}
+                    {generatedCmd || t.empty}
                   </div>
                 </div>
               </div>
@@ -1208,13 +1044,7 @@ function Content({ lockedAppId }: ContentProps) {
             <PanelSectionRow>
               <ButtonItem
                 layout="below"
-                disabled={
-                  !cunnyInstalled ||
-                  !cunnyPath ||
-                  selectedAppId == null ||
-                  !hasSelectedShader ||
-                  !hasValidResolution
-                }
+                disabled={!cunnyInstalled || !cunnyPath || selectedAppId == null}
                 onClick={handleApply}
               >
                 {t.apply}
@@ -1246,16 +1076,8 @@ function Content({ lockedAppId }: ContentProps) {
             </PanelSectionRow>
 
             <PanelSectionRow>
-              <div className="cunny-update-box">
-                <div style={{ fontSize: "16px", marginBottom: "8px" }}>{t.pluginUpdateTitle}</div>
-                <div style={{ fontSize: "12px", opacity: 0.85 }}>
-                  {t.pluginVersion}: {pluginVersion ? `v${pluginVersion}` : "..."}
-                </div>
-              </div>
-            </PanelSectionRow>
-
-            <PanelSectionRow>
               <ButtonItem
+                label={t.pluginUpdateTitle}
                 layout="below"
                 disabled={checkingUpdate || updatingPlugin}
                 onClick={handleCheckUpdate}
@@ -1273,7 +1095,7 @@ function Content({ lockedAppId }: ContentProps) {
                 >
                   {updatingPlugin
                     ? t.updatingPlugin
-                    : `${t.updateNowBtn} v${updateInfo.latestVersion}`}
+                    : `${t.updateNowBtn} ${formatVersion(updateInfo.latestVersion)}`}
                 </ButtonItem>
               </PanelSectionRow>
             )}
@@ -1283,8 +1105,9 @@ function Content({ lockedAppId }: ContentProps) {
                 <div
                   style={{
                     fontSize: "12px",
+                    lineHeight: 1.35,
                     opacity: 0.85,
-                    paddingTop: "4px",
+                    padding: "10px 0",
                     wordBreak: "break-word",
                   }}
                 >
