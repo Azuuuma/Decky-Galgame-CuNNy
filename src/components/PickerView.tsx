@@ -14,7 +14,6 @@ export interface PickerViewItem {
 export interface PickerViewFooterLink {
   key: string;
   label: string;
-  count?: number;
   hasSelected?: boolean;
   onOpen: () => void;
 }
@@ -197,9 +196,7 @@ export function PickerView({
                       textAlign: "left",
                     }}
                   >
-                    {typeof footerLink.count === "number"
-                      ? `${footerLink.label} (${footerLink.count})`
-                      : footerLink.label}
+                    {footerLink.label}
                   </span>
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>

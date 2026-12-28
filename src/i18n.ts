@@ -25,7 +25,9 @@ export const TRANSLATIONS = {
     wineD3DDesc: "Required for some older engine titles",
     previewActions: "Preview",
     current: "Current: ",
-    empty: "(empty)",
+    empty: "Empty",
+    parenOpen: " (",
+    parenClose: ")",
     apply: "Apply",
     restore: "Restore",
     restoreAll: "Restore All",
@@ -80,7 +82,9 @@ export const TRANSLATIONS = {
     wineD3DDesc: "部分旧引擎游戏需要开启",
     previewActions: "预览",
     current: "当前：",
-    empty: "（空）",
+    empty: "空",
+    parenOpen: "（",
+    parenClose: "）",
     apply: "应用",
     restore: "还原",
     restoreAll: "全部还原",
@@ -135,7 +139,9 @@ export const TRANSLATIONS = {
     wineD3DDesc: "一部古いエンジン作品で必要",
     previewActions: "プレビュー",
     current: "現在：",
-    empty: "（なし）",
+    empty: "なし",
+    parenOpen: "（",
+    parenClose: "）",
     apply: "適用",
     restore: "元に戻す",
     restoreAll: "すべて元に戻す",
@@ -169,6 +175,14 @@ export const TRANSLATIONS = {
 } as const;
 
 export type TranslationDict = (typeof TRANSLATIONS)[UiLang];
+
+export function formatParenSuffix(
+  base: string,
+  detail: string | number,
+  t: TranslationDict
+): string {
+  return `${base}${t.parenOpen}${detail}${t.parenClose}`;
+}
 
 let cachedSteamLang: UiLang | null = null;
 

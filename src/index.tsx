@@ -40,7 +40,7 @@ import {
   PLUGIN_STYLES,
   SHADER_MODELS,
 } from "./constants";
-import { TRANSLATIONS, detectInitialLang, syncSteamUiLang } from "./i18n";
+import { TRANSLATIONS, detectInitialLang, formatParenSuffix, syncSteamUiLang } from "./i18n";
 import type { TranslationDict } from "./i18n";
 import {
   buildLaunchCommand,
@@ -556,7 +556,7 @@ function Content() {
           setUpdateMsg(msg);
           notify({ title: t.pluginUpdateTitle, body: msg });
         } else {
-          const msg = `${t.upToDate} (${formatVersion(res.currentVersion)})`;
+          const msg = formatParenSuffix(t.upToDate, formatVersion(res.currentVersion), t);
           setUpdateMsg(msg);
           notify({ title: t.pluginUpdateTitle, body: msg });
         }
@@ -867,8 +867,7 @@ function Content() {
       })),
       footerLink: {
         key: NON_GAME_FOOTER_KEY,
-        label: t.nonGameApps,
-        count: nonGameApps.length,
+        label: formatParenSuffix(t.nonGameApps, nonGameApps.length, t),
         hasSelected: selectedAppId != null && nonGameSet.has(selectedAppId),
         onOpen: () => {
           refreshInstalledApps();

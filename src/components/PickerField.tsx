@@ -23,7 +23,7 @@ export function PickerField<T>({
   containerRef,
 }: PickerFieldProps<T>) {
   const current = options.find((o) => o.data === selectedValue);
-  const displayLabel = current ? current.label : fallbackLabel ?? "(none)";
+  const displayLabel = current ? current.label : fallbackLabel ?? "";
 
   return (
     <div ref={containerRef} style={{ width: "100%" }}>
