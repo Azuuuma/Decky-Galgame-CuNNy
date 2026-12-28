@@ -5,12 +5,12 @@ import {
   Navigation,
   PanelSection,
   PanelSectionRow,
+  QuickAccessTab,
   ToggleField,
   staticClasses,
-  useParams,
 } from "@decky/ui";
-import { definePlugin, routerHook } from "@decky/api";
-import { FaArrowLeft, FaTv } from "react-icons/fa";
+import { definePlugin } from "@decky/api";
+import { FaTv } from "react-icons/fa";
 import {
   checkCunnyEnv,
   checkPluginUpdate,
@@ -38,8 +38,6 @@ import {
   NESTED_RES_OPTIONS,
   PLUGIN_NAME,
   PLUGIN_STYLES,
-  ROUTE_PATH,
-  ROUTE_PATTERN,
   SHADER_MODELS,
 } from "./constants";
 import { TRANSLATIONS, detectInitialLang, syncSteamUiLang } from "./i18n";
@@ -73,13 +71,51 @@ let cachedSettings: PersistedSettings = {
   defaults: { ...FALLBACK_SETTINGS.defaults },
 };
 const NON_GAME_FOOTER_KEY = "__non_game_apps_menu__";
-let routeTargetAppId: number | null = null;
-let routeTargetAppName: string | null = null;
+let pendingContextMenuApp: SimpleApp | null = null;
+let activeContentSelectHandler: ((app: SimpleApp) => void) | null = null;
+let openQamTimer: ReturnType<typeof setTimeout> | null = null;
 let cachedCunnyInstalled = true;
 let cachedCunnyPath = "";
 let cachedUpdateInfo: PluginUpdateInfo | null = null;
 let lastAutoCheckAt = 0;
 let lastAutoNotifiedVersion = "";
+
+function ensureAppInList(list: SimpleApp[], extra: SimpleApp | null): SimpleApp[] {
+  if (!extra || list.some((a) => a.appid === extra.appid)) return list;
+  return [...list, extra].sort((a, b) => a.display_name.localeCompare(b.display_name));
+}
+
+function openPluginInQam() {
+  try {
+    (window as any).DeckyPluginLoader?.deckyState?.setActivePlugin?.(PLUGIN_NAME);
+  } catch {}
+  try {
+    const deckyTab = QuickAccessTab?.Decky ?? 999;
+    Navigation.OpenQuickAccessMenu(deckyTab);
+  } catch {}
+}
+
+function requestSelectAppFromMenu(appid: number, displayName?: string) {
+  const app: SimpleApp = {
+    appid,
+    display_name: displayName || getAppDisplayName(appid),
+  };
+  pendingContextMenuApp = app;
+  cachedSettings = { ...cachedSettings, selectedAppId: appid };
+
+  if (activeContentSelectHandler) {
+    activeContentSelectHandler(app);
+  }
+
+  if (openQamTimer !== null) {
+    clearTimeout(openQamTimer);
+  }
+  // Wait briefly so Steam finishes dismissing the context menu before opening QAM
+  openQamTimer = setTimeout(() => {
+    openQamTimer = null;
+    openPluginInQam();
+  }, 50);
+}
 
 function formatVersion(raw?: string): string {
   return (raw ?? "").trim().replace(/^v/i, "");
@@ -89,12 +125,7 @@ function formatUpdateBanner(info: PluginUpdateInfo, t: TranslationDict): string 
   return `${t.updateAvailable}: ${formatVersion(info.latestVersion)}`;
 }
 
-interface ContentProps {
-  lockedAppId?: number;
-  lockedAppName?: string;
-}
-
-function Content({ lockedAppId, lockedAppName }: ContentProps) {
+function Content() {
   const [uiLang, setUiLang] = useState<UiLang>(detectInitialLang);
   const [activePicker, setActivePicker] = useState<ActivePicker>(null);
   const [pickerInitialFocusKey, setPickerInitialFocusKey] = useState<string | null>(null);
@@ -119,25 +150,15 @@ function Content({ lockedAppId, lockedAppName }: ContentProps) {
   }, [activePicker]);
 
   const [settingsLoaded, setSettingsLoaded] = useState<boolean>(false);
-  const [installedApps, setInstalledApps] = useState<SimpleApp[]>([]);
+  const settingsLoadedRef = useRef<boolean>(false);
+  const contextSelectedAppRef = useRef<SimpleApp | null>(pendingContextMenuApp);
+  const [installedApps, setInstalledApps] = useState<SimpleApp[]>(() =>
+    pendingContextMenuApp ? [pendingContextMenuApp] : []
+  );
   const [nonGameAppIds, setNonGameAppIds] = useState<number[]>(cachedSettings.nonGameAppIds);
   const [selectedAppId, setSelectedAppId] = useState<number | null>(
-    lockedAppId ?? cachedSettings.selectedAppId
+    () => pendingContextMenuApp?.appid ?? cachedSettings.selectedAppId
   );
-
-  useEffect(() => {
-    if (lockedAppId != null) {
-      setSelectedAppId(lockedAppId);
-    }
-  }, [lockedAppId]);
-
-  useEffect(() => {
-    if (lockedAppId == null) return;
-    const timer = setTimeout(() => {
-      focusElementInBox(pickerRefs.current.model);
-    }, 80);
-    return () => clearTimeout(timer);
-  }, [lockedAppId]);
   const [currentCmd, setCurrentCmd] = useState<string>("");
   const [launchOptsReady, setLaunchOptsReady] = useState<boolean>(false);
 
@@ -214,8 +235,10 @@ function Content({ lockedAppId, lockedAppName }: ContentProps) {
               )
             )
           : [];
+        const pending = pendingContextMenuApp;
+        const effectiveAppId = pending ? pending.appid : savedAppId;
         const merged: PersistedSettings = {
-          selectedAppId: savedAppId,
+          selectedAppId: effectiveAppId,
           nonGameAppIds: savedNonGameIds,
           defaults: {
             ...FALLBACK_SETTINGS.defaults,
@@ -233,19 +256,26 @@ function Content({ lockedAppId, lockedAppName }: ContentProps) {
         setLang(merged.defaults.lang);
         setFpsLimit(merged.defaults.fpsLimit);
         setUseWineD3D(merged.defaults.useWineD3D);
-        if (lockedAppId == null) {
-          setSelectedAppId(merged.selectedAppId);
+        setSelectedAppId(effectiveAppId);
+        if (pending) {
+          contextSelectedAppRef.current = pending;
+          setInstalledApps((prev) => ensureAppInList(prev, pending));
+          pendingContextMenuApp = null;
+          saveSettings(merged).catch(() => {});
         }
       })
       .catch(() => {})
       .finally(() => {
-        if (!cancelled) setSettingsLoaded(true);
+        if (!cancelled) {
+          settingsLoadedRef.current = true;
+          setSettingsLoaded(true);
+        }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [lockedAppId, refreshCunnyEnv]);
+  }, [refreshCunnyEnv]);
 
   // Silently check for updates when opening plugin UI (with cooldown)
   useEffect(() => {
@@ -285,7 +315,6 @@ function Content({ lockedAppId, lockedAppName }: ContentProps) {
 
   const persistSettings = useCallback(
     (nextSelectedAppId: number | null, nextNonGameAppIds: number[]) => {
-      if (lockedAppId != null) return;
       const next: PersistedSettings = {
         selectedAppId: nextSelectedAppId,
         nonGameAppIds: [...nextNonGameAppIds],
@@ -294,7 +323,7 @@ function Content({ lockedAppId, lockedAppName }: ContentProps) {
       cachedSettings = next;
       saveSettings(next).catch(() => {});
     },
-    [lockedAppId]
+    []
   );
 
   const persistDefaultPref = useCallback(
@@ -302,14 +331,14 @@ function Content({ lockedAppId, lockedAppName }: ContentProps) {
       const nextDefaults: DefaultPrefs = { ...defaultsRef.current, [key]: value };
       defaultsRef.current = nextDefaults;
       const next: PersistedSettings = {
-        selectedAppId: lockedAppId != null ? cachedSettings.selectedAppId : selectedAppIdRef.current,
+        selectedAppId: selectedAppIdRef.current,
         nonGameAppIds: [...nonGameAppIdsRef.current],
         defaults: nextDefaults,
       };
       cachedSettings = next;
       saveSettings(next).catch(() => {});
     },
-    [lockedAppId]
+    []
   );
 
   const persistSelectedApp = useCallback(
@@ -319,6 +348,25 @@ function Content({ lockedAppId, lockedAppName }: ContentProps) {
     [persistSettings]
   );
 
+  // Sync game selection immediately when triggered from the Steam library context menu
+  useEffect(() => {
+    activeContentSelectHandler = (app: SimpleApp) => {
+      contextSelectedAppRef.current = app;
+      setActivePicker(null);
+      setPickerInitialFocusKey(null);
+      setConfirmRestoreAll(false);
+      setSelectedAppId(app.appid);
+      setInstalledApps((prev) => ensureAppInList(prev, app));
+      if (settingsLoadedRef.current) {
+        pendingContextMenuApp = null;
+        persistSelectedApp(app.appid);
+      }
+    };
+    return () => {
+      activeContentSelectHandler = null;
+    };
+  }, [persistSelectedApp]);
+
   const moveAppToNonGame = useCallback(
     (app: SimpleApp) => {
       if (nonGameAppIdsRef.current.includes(app.appid)) return;
@@ -327,7 +375,8 @@ function Content({ lockedAppId, lockedAppName }: ContentProps) {
       setNonGameAppIds(nextNonGames);
 
       let nextSelected = selectedAppIdRef.current;
-      if (lockedAppId == null && nextSelected === app.appid) {
+      if (nextSelected === app.appid) {
+        contextSelectedAppRef.current = null;
         const nextSet = new Set(nextNonGames);
         const fallbackGame = installedApps.find((a) => !nextSet.has(a.appid));
         if (fallbackGame) {
@@ -338,7 +387,7 @@ function Content({ lockedAppId, lockedAppName }: ContentProps) {
       persistSettings(nextSelected, nextNonGames);
       notify({ title: tRef.current.movedToNonGame, body: app.display_name });
     },
-    [installedApps, lockedAppId, persistSettings]
+    [installedApps, persistSettings]
   );
 
   const moveAppToGames = useCallback(
@@ -354,7 +403,6 @@ function Content({ lockedAppId, lockedAppName }: ContentProps) {
   );
 
   const refreshInstalledApps = useCallback(async () => {
-    if (lockedAppId != null) return;
     const selectPreferredApp = (list: SimpleApp[], keepUnlistedPreferred: boolean) => {
       const nonGameSetNow = new Set(nonGameAppIdsRef.current);
       const firstGame = list.find((a) => !nonGameSetNow.has(a.appid));
@@ -371,7 +419,8 @@ function Content({ lockedAppId, lockedAppName }: ContentProps) {
       });
     };
 
-    const storeApps = loadInstalledAppsFromStore();
+    const rawStoreApps = loadInstalledAppsFromStore();
+    const storeApps = ensureAppInList(rawStoreApps, contextSelectedAppRef.current);
     if (storeApps.length > 0) {
       setInstalledApps(storeApps);
       selectPreferredApp(storeApps, true);
@@ -379,9 +428,9 @@ function Content({ lockedAppId, lockedAppName }: ContentProps) {
     try {
       const backendApps = await getInstalledGames();
       if (!mountedRef.current) return;
-      const merged = mergeWithBackendApps(
-        storeApps,
-        Array.isArray(backendApps) ? backendApps : []
+      const merged = ensureAppInList(
+        mergeWithBackendApps(rawStoreApps, Array.isArray(backendApps) ? backendApps : []),
+        contextSelectedAppRef.current
       );
       setInstalledApps(merged);
       selectPreferredApp(merged, false);
@@ -393,11 +442,11 @@ function Content({ lockedAppId, lockedAppName }: ContentProps) {
         selectPreferredApp(storeApps, false);
       }
     }
-  }, [lockedAppId]);
+  }, []);
 
-  // Load all installed games for QAM mode and listen for Steam library updates
+  // Load all installed games and listen for Steam library updates
   useEffect(() => {
-    if (lockedAppId != null || !settingsLoaded) return;
+    if (!settingsLoaded) return;
     refreshInstalledApps();
 
     const SteamClient = (window as any).SteamClient;
@@ -420,7 +469,7 @@ function Content({ lockedAppId, lockedAppName }: ContentProps) {
         handle?.unregister?.();
       } catch {}
     };
-  }, [lockedAppId, settingsLoaded, refreshInstalledApps]);
+  }, [settingsLoaded, refreshInstalledApps]);
 
   // Coordinated game-switch sync: load existing launch options & detect engine without races
   useEffect(() => {
@@ -803,6 +852,7 @@ function Content({ lockedAppId, lockedAppName }: ContentProps) {
         label: app.display_name,
         selected: app.appid === selectedAppId,
         onPick: () => {
+          contextSelectedAppRef.current = null;
           setSelectedAppId(app.appid);
           persistSelectedApp(app.appid);
           setPickerInitialFocusKey(null);
@@ -832,6 +882,7 @@ function Content({ lockedAppId, lockedAppName }: ContentProps) {
         label: app.display_name,
         selected: app.appid === selectedAppId,
         onPick: () => {
+          contextSelectedAppRef.current = null;
           setSelectedAppId(app.appid);
           persistSelectedApp(app.appid);
           setPickerInitialFocusKey(null);
@@ -924,31 +975,6 @@ function Content({ lockedAppId, lockedAppName }: ContentProps) {
             </PanelSection>
           )}
 
-          {lockedAppId != null ? (
-            <PanelSection title={t.game}>
-              <PanelSectionRow>
-                <div style={{ fontSize: "16px", fontWeight: 700 }}>
-                  {getAppDisplayName(lockedAppId, lockedAppName)}
-                </div>
-              </PanelSectionRow>
-              <PanelSectionRow>
-                <ButtonItem layout="below" onClick={() => Navigation.NavigateBack()}>
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      gap: "8px",
-                    }}
-                  >
-                    <FaArrowLeft />
-                    <span>{t.back}</span>
-                  </div>
-                </ButtonItem>
-              </PanelSectionRow>
-            </PanelSection>
-          ) : null}
-
           <PanelSection>
             <PanelSectionRow>
               <PickerField
@@ -962,22 +988,25 @@ function Content({ lockedAppId, lockedAppName }: ContentProps) {
               />
             </PanelSectionRow>
 
-            {lockedAppId == null && (
-              <PanelSectionRow>
-                <PickerField
-                  label={t.game}
-                  options={gameOptions}
-                  selectedValue={selectedAppId ?? -1}
-                  containerRef={(el) => {
-                    pickerRefs.current.game = el;
-                  }}
-                  onOpen={() => {
-                    refreshInstalledApps();
-                    setActivePicker("game");
-                  }}
-                />
-              </PanelSectionRow>
-            )}
+            <PanelSectionRow>
+              <PickerField
+                label={t.game}
+                options={gameOptions}
+                selectedValue={selectedAppId ?? -1}
+                fallbackLabel={
+                  selectedAppId != null
+                    ? getAppDisplayName(selectedAppId, contextSelectedAppRef.current?.display_name)
+                    : t.noGames
+                }
+                containerRef={(el) => {
+                  pickerRefs.current.game = el;
+                }}
+                onOpen={() => {
+                  refreshInstalledApps();
+                  setActivePicker("game");
+                }}
+              />
+            </PanelSectionRow>
 
             <PanelSectionRow>
               <PickerField
@@ -1125,50 +1154,12 @@ function Content({ lockedAppId, lockedAppName }: ContentProps) {
   );
 }
 
-// Full-screen route view opened from Steam game context menu
-function GameConfigPage() {
-  const params =
-    typeof useParams === "function" ? useParams<{ appid?: string }>() : undefined;
-  const parsedParam = params?.appid ? Number(params.appid) : NaN;
-  const lockedAppId =
-    Number.isInteger(parsedParam) && parsedParam > 0
-      ? parsedParam
-      : routeTargetAppId ?? undefined;
-  const lockedAppName =
-    lockedAppId != null && lockedAppId === routeTargetAppId
-      ? routeTargetAppName ?? undefined
-      : undefined;
-
-  return (
-    <Focusable
-      className="cunny-all-bold"
-      style={{
-        marginTop: "40px",
-        padding: "16px 28px 64px 28px",
-        height: "calc(100vh - 40px)",
-        overflowY: "auto",
-        boxSizing: "border-box",
-      }}
-    >
-      <div style={{ maxWidth: "560px", margin: "0 auto" }}>
-        <div style={{ fontSize: "22px", fontWeight: 700, marginBottom: "12px" }}>
-          {PLUGIN_NAME}
-        </div>
-        <Content lockedAppId={lockedAppId} lockedAppName={lockedAppName} />
-      </div>
-    </Focusable>
-  );
-}
-
 export default definePlugin(() => {
   syncSteamUiLang();
-  routerHook.addRoute(ROUTE_PATTERN, GameConfigPage, { exact: true });
 
   const unpatchContextMenu = patchLibraryContextMenu(
     (appid, displayName) => {
-      routeTargetAppId = appid;
-      routeTargetAppName = displayName ?? null;
-      Navigation.Navigate(`${ROUTE_PATH}/${appid}`);
+      requestSelectAppFromMenu(appid, displayName);
     },
     () => {
       syncSteamUiLang();
@@ -1186,8 +1177,13 @@ export default definePlugin(() => {
     content: <Content />,
     icon: <FaTv />,
     onDismount() {
+      if (openQamTimer !== null) {
+        clearTimeout(openQamTimer);
+        openQamTimer = null;
+      }
+      pendingContextMenuApp = null;
+      activeContentSelectHandler = null;
       unpatchContextMenu();
-      routerHook.removeRoute(ROUTE_PATTERN);
     },
   };
 });

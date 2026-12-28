@@ -172,7 +172,7 @@ export type TranslationDict = (typeof TRANSLATIONS)[UiLang];
 
 let cachedSteamLang: UiLang | null = null;
 
-export function normalizeSteamLang(raw?: string): UiLang {
+function normalizeSteamLang(raw?: string): UiLang {
   const val = (raw ?? "").toLowerCase();
   if (val.startsWith("ja") || val.includes("japanese")) return "ja";
   if (val.startsWith("zh") || val.includes("chinese")) return "zh";

@@ -1,8 +1,6 @@
 import type { PersistedSettings, PickerOption } from "./types";
 
 export const PLUGIN_NAME = "Galgame-CuNNy";
-export const ROUTE_PATH = "/galgame-cunny-config";
-export const ROUTE_PATTERN = `${ROUTE_PATH}/:appid`;
 export const DEFAULT_SHADER_MODEL = "4x16-NVL";
 export const AUTO_CHECK_COOLDOWN_MS = 3 * 60 * 60 * 1000;
 
