@@ -515,6 +515,8 @@ def _fetch_latest_release_via_web(current_version: str = "") -> dict:
     )
     try:
         d_status, _ = _http_head_probe(direct_url)
+        if d_status in (429, 403):
+            raise _RateLimitError(f"GitHub rate limit reached (HTTP {d_status}), please try again later")
         if d_status in (200, 301, 302, 303, 307, 308):
             return {
                 "tag_name": tag,

@@ -54,7 +54,7 @@ Make sure Decky Loader is already installed on your SteamOS device
 # Usage
 
 1. **Select a Game and Click Apply**
-   - Pick the Steam or Non-Steam game you want to configure in the plugin (or open `Galgame-CuNNy` directly from the game's library context menu)
+   - Pick the Steam or Non-Steam game you want to configure in the plugin (or select **Configure CuNNy** directly from the game's library context menu)
    - Press `X` on any item in the game list to move it into the **Hidden** submenu fixed at the bottom (press `X` inside **Hidden** to unhide it)
    - `4x16-NVL`, `720P`, 60 FPS cap, and automatic `PROTON_USE_WINED3D=1` recommendations are pre-configured, so **just click Apply and launch the game** (when using a `1080p / 2K / 4K` display, set the game to Windowed Mode at 100% zoom and gamescope will automatically upscale it fullscreen)
 

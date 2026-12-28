@@ -7,6 +7,7 @@ import {
   PanelSectionRow,
   ToggleField,
   staticClasses,
+  useParams,
 } from "@decky/ui";
 import { definePlugin, routerHook } from "@decky/api";
 import { FaArrowLeft, FaTv } from "react-icons/fa";
@@ -38,9 +39,10 @@ import {
   PLUGIN_NAME,
   PLUGIN_STYLES,
   ROUTE_PATH,
+  ROUTE_PATTERN,
   SHADER_MODELS,
 } from "./constants";
-import { TRANSLATIONS, detectInitialLang, normalizeSteamLang } from "./i18n";
+import { TRANSLATIONS, detectInitialLang, syncSteamUiLang } from "./i18n";
 import type { TranslationDict } from "./i18n";
 import {
   buildLaunchCommand,
@@ -72,6 +74,7 @@ let cachedSettings: PersistedSettings = {
 };
 const NON_GAME_FOOTER_KEY = "__non_game_apps_menu__";
 let routeTargetAppId: number | null = null;
+let routeTargetAppName: string | null = null;
 let cachedCunnyInstalled = true;
 let cachedCunnyPath = "";
 let cachedUpdateInfo: PluginUpdateInfo | null = null;
@@ -88,9 +91,10 @@ function formatUpdateBanner(info: PluginUpdateInfo, t: TranslationDict): string 
 
 interface ContentProps {
   lockedAppId?: number;
+  lockedAppName?: string;
 }
 
-function Content({ lockedAppId }: ContentProps) {
+function Content({ lockedAppId, lockedAppName }: ContentProps) {
   const [uiLang, setUiLang] = useState<UiLang>(detectInitialLang);
   const [activePicker, setActivePicker] = useState<ActivePicker>(null);
   const [pickerInitialFocusKey, setPickerInitialFocusKey] = useState<string | null>(null);
@@ -125,6 +129,14 @@ function Content({ lockedAppId }: ContentProps) {
     if (lockedAppId != null) {
       setSelectedAppId(lockedAppId);
     }
+  }, [lockedAppId]);
+
+  useEffect(() => {
+    if (lockedAppId == null) return;
+    const timer = setTimeout(() => {
+      focusElementInBox(pickerRefs.current.model);
+    }, 80);
+    return () => clearTimeout(timer);
   }, [lockedAppId]);
   const [currentCmd, setCurrentCmd] = useState<string>("");
   const [launchOptsReady, setLaunchOptsReady] = useState<boolean>(false);
@@ -266,14 +278,9 @@ function Content({ lockedAppId }: ContentProps) {
 
   // Sync Steam UI language
   useEffect(() => {
-    const SteamClient = (window as any).SteamClient;
-    if (SteamClient?.Settings?.GetCurrentLanguage) {
-      SteamClient.Settings.GetCurrentLanguage()
-        .then((l: string) => {
-          if (l) setUiLang(normalizeSteamLang(l));
-        })
-        .catch(() => {});
-    }
+    syncSteamUiLang((nextLang) => {
+      if (mountedRef.current) setUiLang(nextLang);
+    });
   }, []);
 
   const persistSettings = useCallback(
@@ -921,7 +928,7 @@ function Content({ lockedAppId }: ContentProps) {
             <PanelSection title={t.game}>
               <PanelSectionRow>
                 <div style={{ fontSize: "16px", fontWeight: 700 }}>
-                  {getAppDisplayName(lockedAppId)}
+                  {getAppDisplayName(lockedAppId, lockedAppName)}
                 </div>
               </PanelSectionRow>
               <PanelSectionRow>
@@ -1120,8 +1127,20 @@ function Content({ lockedAppId }: ContentProps) {
 
 // Full-screen route view opened from Steam game context menu
 function GameConfigPage() {
+  const params =
+    typeof useParams === "function" ? useParams<{ appid?: string }>() : undefined;
+  const parsedParam = params?.appid ? Number(params.appid) : NaN;
+  const lockedAppId =
+    Number.isInteger(parsedParam) && parsedParam > 0
+      ? parsedParam
+      : routeTargetAppId ?? undefined;
+  const lockedAppName =
+    lockedAppId != null && lockedAppId === routeTargetAppId
+      ? routeTargetAppName ?? undefined
+      : undefined;
+
   return (
-    <div
+    <Focusable
       className="cunny-all-bold"
       style={{
         marginTop: "40px",
@@ -1135,19 +1154,27 @@ function GameConfigPage() {
         <div style={{ fontSize: "22px", fontWeight: 700, marginBottom: "12px" }}>
           {PLUGIN_NAME}
         </div>
-        <Content lockedAppId={routeTargetAppId ?? undefined} />
+        <Content lockedAppId={lockedAppId} lockedAppName={lockedAppName} />
       </div>
-    </div>
+    </Focusable>
   );
 }
 
 export default definePlugin(() => {
-  routerHook.addRoute(ROUTE_PATH, GameConfigPage);
+  syncSteamUiLang();
+  routerHook.addRoute(ROUTE_PATTERN, GameConfigPage, { exact: true });
 
-  const unpatchContextMenu = patchLibraryContextMenu((appid) => {
-    routeTargetAppId = appid;
-    Navigation.Navigate(ROUTE_PATH);
-  });
+  const unpatchContextMenu = patchLibraryContextMenu(
+    (appid, displayName) => {
+      routeTargetAppId = appid;
+      routeTargetAppName = displayName ?? null;
+      Navigation.Navigate(`${ROUTE_PATH}/${appid}`);
+    },
+    () => {
+      syncSteamUiLang();
+      return TRANSLATIONS[detectInitialLang()].contextMenuLabel;
+    }
+  );
 
   return {
     name: PLUGIN_NAME,
@@ -1160,7 +1187,7 @@ export default definePlugin(() => {
     icon: <FaTv />,
     onDismount() {
       unpatchContextMenu();
-      routerHook.removeRoute(ROUTE_PATH);
+      routerHook.removeRoute(ROUTE_PATTERN);
     },
   };
 });

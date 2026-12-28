@@ -2,6 +2,7 @@ import type { UiLang } from "./types";
 
 export const TRANSLATIONS = {
   en: {
+    contextMenuLabel: "Configure CuNNy",
     envWarningTitle: "Environment Warning",
     envWarningBody:
       "Built-in cunny-run or gamescope-cunny is missing or not executable. Please reinstall the plugin.",
@@ -56,6 +57,7 @@ export const TRANSLATIONS = {
     updateFailed: "Update failed",
   },
   zh: {
+    contextMenuLabel: "设置CuNNy",
     envWarningTitle: "环境警告",
     envWarningBody:
       "未检测到插件内置的 cunny-run 或 gamescope-cunny 运行文件，请重新安装插件。",
@@ -110,6 +112,7 @@ export const TRANSLATIONS = {
     updateFailed: "更新失败",
   },
   ja: {
+    contextMenuLabel: "CuNNyを設定",
     envWarningTitle: "環境エラー",
     envWarningBody:
       "プラグイン内蔵の cunny-run または gamescope-cunny が見つからないか実行できません。プラグインを再インストールしてください。",
@@ -167,6 +170,8 @@ export const TRANSLATIONS = {
 
 export type TranslationDict = (typeof TRANSLATIONS)[UiLang];
 
+let cachedSteamLang: UiLang | null = null;
+
 export function normalizeSteamLang(raw?: string): UiLang {
   const val = (raw ?? "").toLowerCase();
   if (val.startsWith("ja") || val.includes("japanese")) return "ja";
@@ -175,8 +180,22 @@ export function normalizeSteamLang(raw?: string): UiLang {
 }
 
 export function detectInitialLang(): UiLang {
+  if (cachedSteamLang) return cachedSteamLang;
   const locMgr = (window as any).LocalizationManager;
   const fromSteam = locMgr?.m_rgLocalesToUse?.[0];
   if (fromSteam) return normalizeSteamLang(fromSteam);
   return normalizeSteamLang(navigator.language);
+}
+
+export function syncSteamUiLang(onChange?: (lang: UiLang) => void): void {
+  const SteamClient = (window as any).SteamClient;
+  if (!SteamClient?.Settings?.GetCurrentLanguage) return;
+  SteamClient.Settings.GetCurrentLanguage()
+    .then((l: string) => {
+      if (!l) return;
+      const normalized = normalizeSteamLang(l);
+      cachedSteamLang = normalized;
+      onChange?.(normalized);
+    })
+    .catch(() => {});
 }

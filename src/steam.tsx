@@ -1,4 +1,5 @@
-import { MenuItem, afterPatch, findInReactTree, findModuleChild } from "@decky/ui";
+import { Fragment } from "react";
+import { MenuItem, afterPatch, findModuleExport } from "@decky/ui";
 import { DEFAULT_SHADER_MODEL, PLUGIN_NAME } from "./constants";
 import type { BackendInstalledApp, DefaultPrefs, ParsedLaunchOptions, SimpleApp } from "./types";
 
@@ -99,10 +100,11 @@ export function mergeWithBackendApps(
   );
 }
 
-export function getAppDisplayName(appid: number): string {
+export function getAppDisplayName(appid: number, fallbackName?: string): string {
   const appStore = (window as any).appStore;
   const overview = appStore?.GetAppOverviewByAppID?.(appid);
   if (overview?.display_name) return overview.display_name;
+  if (fallbackName) return fallbackName;
   return `App ${appid}`;
 }
 
@@ -216,78 +218,98 @@ export function buildLaunchCommand(opts: ParsedLaunchOptions, cunnyPath: string)
   return parts.join(" ");
 }
 
-// Patch Steam LibraryContextMenu to add a shortcut directly in the game menu
-export function patchLibraryContextMenu(onSelectApp: (appid: number) => void): () => void {
-  let patch: any = null;
-  try {
-    let targetModule: any = null;
-    let targetKey: string | null = null;
+function findLibraryContextMenu(): any {
+  const isLibraryContextMenu = (v: any): boolean =>
+    Boolean(
+      v?.prototype?.AddToNewCollection &&
+        v?.prototype?.AddToFavorites &&
+        v?.prototype?.BuildManageSubmenu
+    );
 
-    findModuleChild((m: any) => {
-      if (typeof m !== "object" || !m) return undefined;
-      for (const prop in m) {
-        if (m[prop]?.toString && m[prop].toString().includes("().LibraryContextMenu")) {
-          for (const key in m) {
-            const val = m[key];
-            if (
-              val?.toString &&
-              val.toString().includes("createElement") &&
-              val.toString().includes("navigator:")
-            ) {
-              targetModule = m;
-              targetKey = key;
-              return val;
-            }
-          }
-        }
-      }
-      return undefined;
-    });
-
-    if (!targetModule || !targetKey) return () => {};
-
-    const target = targetModule[targetKey];
-    const injectMenuItem = (args: any[], ret: any) => {
-      const appid: number | undefined =
-        args?.[0]?.overview?.appid ??
-        args?.[0]?.app?.appid ??
-        args?.[0]?.appid;
-      if (!appid || !ret) return ret;
-
-      const container = findInReactTree(
-        ret,
-        (x: any) =>
-          Array.isArray(x?.props?.children) &&
-          x.props.children.some((c: any) => c?.props?.onSelected)
-      );
-      if (!container) return ret;
-
-      const children: any[] = container.props.children;
-      if (children.some((c: any) => c?.key === "galgame-cunny-item")) {
-        return ret;
-      }
-
-      const item = (
-        <MenuItem key="galgame-cunny-item" onSelected={() => onSelectApp(appid)}>
-          {PLUGIN_NAME}
-        </MenuItem>
-      );
-
-      const insertIdx = Math.max(0, children.length - 1);
-      children.splice(insertIdx, 0, item);
-      return ret;
-    };
-
-    if (target.prototype?.render) {
-      patch = afterPatch(target.prototype, "render", injectMenuItem);
-    } else {
-      patch = afterPatch(targetModule, targetKey, injectMenuItem);
-    }
-  } catch (e) {
-    console.error(`[${PLUGIN_NAME}] Context menu patch failed:`, e);
+  // Decky Loader v4 exposes findVar for Vite/ESM Steam UI modules; fall back to
+  // findModuleExport for older Webpack-based Steam UI builds.
+  const findVar = (window as any).DFL?.findVar;
+  if (typeof findVar === "function") {
+    try {
+      const found = findVar(isLibraryContextMenu);
+      if (found) return found;
+    } catch {}
   }
 
+  if (typeof findModuleExport === "function") {
+    try {
+      const found = findModuleExport(isLibraryContextMenu);
+      if (found) return found;
+    } catch {}
+  }
+
+  return null;
+}
+
+// Patch Steam LibraryContextMenu to add a shortcut directly in the game menu
+export function patchLibraryContextMenu(
+  onSelectApp: (appid: number, displayName?: string) => void,
+  getLabel: () => string
+): () => void {
+  let patch: any = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let disposed = false;
+
+  const tryPatch = (attempt: number) => {
+    if (disposed) return;
+    try {
+      const LibraryContextMenu = findLibraryContextMenu();
+      if (!LibraryContextMenu?.prototype?.BuildManageSubmenu) {
+        if (attempt < 5) {
+          retryTimer = setTimeout(() => tryPatch(attempt + 1), 1500);
+        }
+        return;
+      }
+
+      // BuildManageSubmenu is called on every render (including MobX observer re-renders)
+      // with the active target AppOverview array as args[0].
+      patch = afterPatch(
+        LibraryContextMenu.prototype,
+        "BuildManageSubmenu",
+        (args: any[], ret: any) => {
+          const apps = args?.[0];
+          if (!ret || !MenuItem || !Array.isArray(apps) || apps.length !== 1) {
+            return ret;
+          }
+          const app = apps[0];
+          const appid = app?.appid;
+          if (typeof appid !== "number") {
+            return ret;
+          }
+          const displayName =
+            typeof app?.display_name === "string" ? app.display_name : undefined;
+
+          return (
+            <Fragment>
+              {ret}
+              <MenuItem
+                key="galgame-cunny-item"
+                onSelected={() => onSelectApp(appid, displayName)}
+              >
+                {getLabel()}
+              </MenuItem>
+            </Fragment>
+          );
+        }
+      );
+    } catch (e) {
+      console.error(`[${PLUGIN_NAME}] Context menu patch failed:`, e);
+    }
+  };
+
+  tryPatch(0);
+
   return () => {
+    disposed = true;
+    if (retryTimer !== null) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
     try {
       patch?.unpatch?.();
     } catch {}
