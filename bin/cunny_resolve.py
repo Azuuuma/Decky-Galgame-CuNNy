@@ -1334,6 +1334,18 @@ def _read_sysfs(path: str) -> str:
         return f.read()
 
 
+def _record_display_mode(name: str, w: int, h: int, ext, edp):
+    if not valid_res(w, h):
+        return ext, edp
+    if "edp" in name.lower():
+        if w < h:
+            w, h = h, w
+        edp = (w, h)
+    elif ext is None or w * h > ext[0] * ext[1]:
+        ext = (w, h)
+    return ext, edp
+
+
 def _detect_from_kscreen():
     if not os.environ.get("XDG_RUNTIME_DIR") or not (
         os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")
@@ -1354,17 +1366,6 @@ def _detect_from_kscreen():
     cur_name = ""
     cur_enabled = False
 
-    def record_mode(w: int, h: int):
-        nonlocal ext, edp
-        if not valid_res(w, h):
-            return
-        if "edp" in cur_name.lower():
-            if w < h:
-                w, h = h, w
-            edp = (w, h)
-        elif ext is None or w * h > ext[0] * ext[1]:
-            ext = (w, h)
-
     for line in clean.splitlines():
         m_out = re.match(r"^\s*Output:\s+\d+\s+(\S+)", line)
         if m_out:
@@ -1382,7 +1383,9 @@ def _detect_from_kscreen():
             # Current active mode is marked with '*' (Plasma 5/6 may write '*!', '!*', or '*')
             m_cur = re.search(r"\b(\d{3,5})x(\d{3,5})@\d+(?:\.\d+)?(?:\*!?|!\*)", line)
             if m_cur:
-                record_mode(int(m_cur.group(1)), int(m_cur.group(2)))
+                ext, edp = _record_display_mode(
+                    cur_name, int(m_cur.group(1)), int(m_cur.group(2)), ext, edp
+                )
 
     return ext or edp
 
@@ -1405,15 +1408,9 @@ def _detect_from_drm():
             m = re.match(r"(\d{3,5})x(\d{3,5})", first_line)
             if not m:
                 continue
-            w, h = int(m.group(1)), int(m.group(2))
-            if not valid_res(w, h):
-                continue
-            if "edp" in d.lower():
-                if w < h:
-                    w, h = h, w
-                edp = (w, h)
-            elif ext is None or w * h > ext[0] * ext[1]:
-                ext = (w, h)
+            ext, edp = _record_display_mode(
+                d, int(m.group(1)), int(m.group(2)), ext, edp
+            )
         except Exception:
             pass
     return ext or edp
@@ -1431,12 +1428,18 @@ def _detect_from_xrandr(disp: str):
             text=True,
             timeout=2,
         )
-        modes = re.findall(r"\b(\d{3,5})x(\d{3,5})\b[^\n]*\*", out)
+        modes = [
+            (int(a), int(b))
+            for a, b in re.findall(r"\b(\d{3,5})x(\d{3,5})\b[^\n]*\*", out)
+            if valid_res(int(a), int(b))
+        ]
         if modes:
-            return max(((int(a), int(b)) for a, b in modes), key=lambda x: x[0] * x[1])
+            return max(modes, key=lambda x: x[0] * x[1])
         m = re.search(r"current\s+(\d{3,5})\s*x\s*(\d{3,5})", out)
         if m:
-            return int(m.group(1)), int(m.group(2))
+            w, h = int(m.group(1)), int(m.group(2))
+            if valid_res(w, h):
+                return w, h
     except Exception:
         pass
     return None
@@ -1470,18 +1473,27 @@ def detect_output_resolution(is_desktop: bool):
 
 
 def _find_settings_file(plugin_root: str, user_home: str) -> str:
-    plugin_folder = os.path.basename(plugin_root)
-    inferred_decky = os.path.dirname(os.path.dirname(plugin_root))
+    norm_root = os.path.abspath(plugin_root) if plugin_root else ""
+    plugin_folder = os.path.basename(norm_root) if norm_root else "Decky-Galgame-CuNNy"
+    inferred_decky = os.path.dirname(os.path.dirname(norm_root)) if norm_root else ""
     decky_base = os.environ.get("DECKY_HOME") or os.path.join(user_home, "homebrew")
 
-    candidates = [
-        os.path.join(inferred_decky, "settings", plugin_folder, "settings.json"),
-        os.path.join(decky_base, "settings", plugin_folder, "settings.json"),
-        os.path.join(inferred_decky, "settings", "Decky-Galgame-CuNNy", "settings.json"),
-        os.path.join(decky_base, "settings", "Decky-Galgame-CuNNy", "settings.json"),
-        os.path.join(inferred_decky, "settings", "Galgame-CuNNy", "settings.json"),
-        os.path.join(decky_base, "settings", "Galgame-CuNNy", "settings.json"),
-    ]
+    candidates = []
+    if inferred_decky:
+        candidates.extend(
+            [
+                os.path.join(inferred_decky, "settings", plugin_folder, "settings.json"),
+                os.path.join(inferred_decky, "settings", "Decky-Galgame-CuNNy", "settings.json"),
+                os.path.join(inferred_decky, "settings", "Galgame-CuNNy", "settings.json"),
+            ]
+        )
+    candidates.extend(
+        [
+            os.path.join(decky_base, "settings", plugin_folder, "settings.json"),
+            os.path.join(decky_base, "settings", "Decky-Galgame-CuNNy", "settings.json"),
+            os.path.join(decky_base, "settings", "Galgame-CuNNy", "settings.json"),
+        ]
+    )
     seen = set()
     for p in candidates:
         ap = os.path.abspath(p)

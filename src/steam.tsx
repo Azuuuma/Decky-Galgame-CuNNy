@@ -191,7 +191,7 @@ export function formatExecutablePath(path: string): string {
   return trimmed;
 }
 
-export function buildLaunchCommand(opts: DefaultPrefs, cunnyPath: string): string {
+export function buildLaunchCommand(opts: ParsedLaunchOptions, cunnyPath: string): string {
   const execPath = formatExecutablePath(cunnyPath);
   if (!execPath) return "";
   const parts: string[] = [];

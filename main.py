@@ -8,6 +8,7 @@ import ssl
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -101,7 +102,14 @@ def _extract_archive(archive_path: str, staging_dir: str):
             if unix_mode and stat.S_ISLNK(unix_mode):
                 raise ValueError(f"Symlink entries are not permitted in plugin archive: {info.filename}")
         if shutil.which("unzip"):
-            subprocess.run(["unzip", "-oq", archive_path, "-d", staging_dir], check=True)
+            res = subprocess.run(
+                ["unzip", "-oq", archive_path, "-d", staging_dir],
+                capture_output=True,
+                text=True,
+            )
+            if res.returncode != 0:
+                err = (res.stderr or "").strip() or f"unzip exit {res.returncode}"
+                raise RuntimeError(f"Failed to extract archive: {err}")
             return
         for info in zf.infolist():
             extracted = zf.extract(info, staging_dir)
@@ -199,6 +207,15 @@ def _atomic_install_file(src_path: str, dst_path: str, mode: int, uid: int, gid:
                 pass
 
 
+def _ensure_dir_owned(path: str, is_root: bool, uid: int, gid: int):
+    os.makedirs(path, exist_ok=True)
+    if is_root:
+        try:
+            os.chown(path, uid, gid)
+        except OSError:
+            pass
+
+
 def _copy_tree_safe(
     src_dir: str,
     dst_dir: str,
@@ -207,48 +224,24 @@ def _copy_tree_safe(
     dir_gid: int,
     exec_names: frozenset = frozenset(),
 ):
-    os.makedirs(dst_dir, exist_ok=True)
-    if is_root:
-        try:
-            os.chown(dst_dir, dir_uid, dir_gid)
-        except OSError:
-            pass
+    _ensure_dir_owned(dst_dir, is_root, dir_uid, dir_gid)
     for root, dirs, files in os.walk(src_dir):
         rel = os.path.relpath(root, src_dir)
         target_dir = dst_dir if rel == "." else os.path.join(dst_dir, rel)
-        os.makedirs(target_dir, exist_ok=True)
-        if is_root:
-            try:
-                os.chown(target_dir, dir_uid, dir_gid)
-            except OSError:
-                pass
+        _ensure_dir_owned(target_dir, is_root, dir_uid, dir_gid)
         for d in dirs:
-            dp = os.path.join(target_dir, d)
-            os.makedirs(dp, exist_ok=True)
-            if is_root:
-                try:
-                    os.chown(dp, dir_uid, dir_gid)
-                except OSError:
-                    pass
+            _ensure_dir_owned(os.path.join(target_dir, d), is_root, dir_uid, dir_gid)
         for fn in files:
             sp = os.path.join(root, fn)
             dp = os.path.join(target_dir, fn)
             if os.path.islink(sp):
-                if os.path.lexists(dp):
-                    os.unlink(dp)
-                os.symlink(os.readlink(sp), dp)
-                if is_root:
-                    try:
-                        os.lchown(dp, dir_uid, dir_gid)
-                    except OSError:
-                        pass
+                raise ValueError(f"Symlinks are not permitted during plugin update: {sp}")
+            src_mode = stat.S_IMODE(os.stat(sp).st_mode)
+            if exec_names:
+                target_mode = 0o755 if fn in exec_names else 0o644
             else:
-                src_mode = stat.S_IMODE(os.stat(sp).st_mode)
-                if exec_names:
-                    target_mode = 0o755 if fn in exec_names else 0o644
-                else:
-                    target_mode = src_mode | 0o644
-                _atomic_install_file(sp, dp, target_mode, dir_uid, dir_gid, is_root)
+                target_mode = src_mode | 0o644
+            _atomic_install_file(sp, dp, target_mode, dir_uid, dir_gid, is_root)
 
 
 def _format_launch_path(path: str) -> str:
@@ -279,7 +272,7 @@ def _ensure_bundled_runtime() -> dict:
     is_root = os.geteuid() == 0
 
     for name, fp in bundled_files.items():
-        need_exec = name != "cunny_resolve.py"
+        need_exec = name in BUNDLED_EXEC_FILES
         if not _can_user_access(fp, uid, gid, need_read=True, need_exec=need_exec):
             try:
                 os.chmod(fp, 0o755 if need_exec else 0o644)
@@ -287,7 +280,7 @@ def _ensure_bundled_runtime() -> dict:
                 pass
 
     if _is_dir_traversable(bundled_dir, uid, gid) and all(
-        _can_user_access(fp, uid, gid, need_read=True, need_exec=(name != "cunny_resolve.py"))
+        _can_user_access(fp, uid, gid, need_read=True, need_exec=(name in BUNDLED_EXEC_FILES))
         for name, fp in bundled_files.items()
     ):
         return {
@@ -310,7 +303,7 @@ def _ensure_bundled_runtime() -> dict:
             _chown_tree(runtime_root, uid, gid)
         for name, src_fp in bundled_files.items():
             dst_fp = os.path.join(runtime_bin, name)
-            need_exec = name != "cunny_resolve.py"
+            need_exec = name in BUNDLED_EXEC_FILES
             target_mode = 0o755 if need_exec else 0o644
             need_copy = (
                 not os.path.isfile(dst_fp)
@@ -445,25 +438,23 @@ def _http_head_probe(url: str) -> tuple:
         return e.code, e.headers.get("Location", "")
 
 
-def _http_get_text(url: str) -> str:
+def _http_get(url: str, accept: str = "") -> str:
+    """Perform an HTTP GET returning response text, raising _RateLimitError on HTTP 429/403."""
     if shutil.which("curl"):
-        res = subprocess.run(
-            [
-                "curl",
-                "-sSL",
-                "--connect-timeout",
-                "15",
-                "--max-time",
-                "30",
-                "-H",
-                "User-Agent: Decky-Galgame-CuNNy",
-                "-w",
-                "\n%{http_code}",
-                url,
-            ],
-            capture_output=True,
-            text=True,
-        )
+        cmd = [
+            "curl",
+            "-sSL",
+            "--connect-timeout",
+            "15",
+            "--max-time",
+            "30",
+            "-H",
+            "User-Agent: Decky-Galgame-CuNNy",
+        ]
+        if accept:
+            cmd.extend(["-H", f"Accept: {accept}"])
+        cmd.extend(["-w", "\n%{http_code}", url])
+        res = subprocess.run(cmd, capture_output=True, text=True)
         if res.returncode != 0:
             err = (res.stderr or "").strip() or f"curl exit {res.returncode}"
             raise RuntimeError(f"Network error: {err}")
@@ -475,7 +466,10 @@ def _http_get_text(url: str) -> str:
             raise RuntimeError(f"HTTP {status} while fetching {url}")
         return body
 
-    req = urllib.request.Request(url, headers={"User-Agent": "Decky-Galgame-CuNNy"})
+    headers = {"User-Agent": "Decky-Galgame-CuNNy"}
+    if accept:
+        headers["Accept"] = accept
+    req = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=30, context=_build_ssl_context()) as resp:
             return resp.read().decode("utf-8", errors="ignore")
@@ -483,6 +477,10 @@ def _http_get_text(url: str) -> str:
         if e.code == 429 or e.code == 403:
             raise _RateLimitError(f"GitHub rate limit reached (HTTP {e.code}), please try again later") from e
         raise RuntimeError(f"HTTP {e.code} while fetching {url}") from e
+
+
+def _http_get_json(url: str) -> dict:
+    return json.loads(_http_get(url, accept="application/vnd.github+json"))
 
 
 def _fetch_latest_release_via_web(current_version: str = "") -> dict:
@@ -535,7 +533,7 @@ def _fetch_latest_release_via_web(current_version: str = "") -> dict:
         pass
 
     assets_url = f"https://github.com/{GITHUB_REPO}/releases/expanded_assets/{quoted_tag}"
-    html = _http_get_text(assets_url)
+    html = _http_get(assets_url)
     ext_pat = "|".join(re.escape(ext) for ext in ARCHIVE_EXTS)
     pattern = re.compile(
         rf'href="(/{re.escape(GITHUB_REPO)}/releases/download/[^"]+(?:{ext_pat}))"',
@@ -561,54 +559,6 @@ def _fetch_latest_release_via_web(current_version: str = "") -> dict:
         "body": "",
         "html_url": final_url,
     }
-
-
-def _http_get_json(url: str) -> dict:
-    if shutil.which("curl"):
-        res = subprocess.run(
-            [
-                "curl",
-                "-sSL",
-                "--connect-timeout",
-                "15",
-                "--max-time",
-                "30",
-                "-H",
-                "Accept: application/vnd.github+json",
-                "-H",
-                "User-Agent: Decky-Galgame-CuNNy",
-                "-w",
-                "\n%{http_code}",
-                url,
-            ],
-            capture_output=True,
-            text=True,
-        )
-        if res.returncode != 0:
-            err = (res.stderr or "").strip() or f"curl exit {res.returncode}"
-            raise RuntimeError(f"Network error: {err}")
-        body, _, code_str = res.stdout.rpartition("\n")
-        status = int(code_str.strip()) if code_str.strip().isdigit() else 0
-        if status == 429 or (status == 403 and "rate limit" in body.lower()):
-            raise _RateLimitError(f"GitHub API rate limit reached (HTTP {status}), please try again later")
-        if status < 200 or status >= 300:
-            raise RuntimeError(f"GitHub API returned HTTP {status}")
-        return json.loads(body)
-
-    req = urllib.request.Request(
-        url,
-        headers={
-            "Accept": "application/vnd.github+json",
-            "User-Agent": "Decky-Galgame-CuNNy",
-        },
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=30, context=_build_ssl_context()) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        if e.code == 429 or e.code == 403:
-            raise _RateLimitError(f"GitHub API rate limit reached (HTTP {e.code}), please try again later") from e
-        raise RuntimeError(f"GitHub API returned HTTP {e.code}") from e
 
 
 def _fetch_latest_release(current_version: str = "") -> dict:
@@ -674,6 +624,20 @@ def _http_download_file(url: str, dest_path: str):
         if e.code == 429 or e.code == 403:
             raise _RateLimitError(f"GitHub rate limit reached (HTTP {e.code}), please try again later") from e
         raise RuntimeError(f"Download failed (HTTP {e.code})") from e
+
+
+def _update_error_result(current: str, error: str) -> dict:
+    return {
+        "ok": False,
+        "currentVersion": current,
+        "latestVersion": "",
+        "hasUpdate": False,
+        "downloadUrl": "",
+        "assetName": "",
+        "releaseNotes": "",
+        "releaseUrl": "",
+        "error": error,
+    }
 
 
 def _find_plugin_root(staging_dir: str) -> str:
@@ -787,17 +751,9 @@ class Plugin:
             reused = _reuse_cached()
             if reused is not None:
                 return reused
-            return {
-                "ok": False,
-                "currentVersion": current,
-                "latestVersion": "",
-                "hasUpdate": False,
-                "downloadUrl": "",
-                "assetName": "",
-                "releaseNotes": "",
-                "releaseUrl": "",
-                "error": "GitHub rate limit backoff active, please try again later",
-            }
+            return _update_error_result(
+                current, "GitHub rate limit backoff active, please try again later"
+            )
 
         try:
             release = await asyncio.to_thread(_fetch_latest_release, current)
@@ -845,42 +801,20 @@ class Plugin:
                 )
             except Exception:
                 pass
-            return {
-                "ok": False,
-                "currentVersion": current,
-                "latestVersion": "",
-                "hasUpdate": False,
-                "downloadUrl": "",
-                "assetName": "",
-                "releaseNotes": "",
-                "releaseUrl": "",
-                "error": str(e),
-            }
+            return _update_error_result(current, str(e))
         except Exception as e:
             decky.logger.error(f"check_plugin_update failed: {e}")
-            return {
-                "ok": False,
-                "currentVersion": current,
-                "latestVersion": "",
-                "hasUpdate": False,
-                "downloadUrl": "",
-                "assetName": "",
-                "releaseNotes": "",
-                "releaseUrl": "",
-                "error": str(e),
-            }
+            return _update_error_result(current, str(e))
 
     async def update_plugin(self, download_url: str) -> dict:
         if not _is_allowed_update_url(download_url):
             return {"ok": False, "version": "", "error": "Invalid update URL"}
 
-        staging = os.path.join(decky.DECKY_USER_HOME, ".cache", "galgame-cunny-plugin-update")
+        staging = tempfile.mkdtemp(prefix="galgame-cunny-update-")
         zip_path = os.path.join(staging, "plugin_update.zip")
         extract_dir = os.path.join(staging, "extracted")
 
         try:
-            if os.path.exists(staging):
-                shutil.rmtree(staging)
             os.makedirs(extract_dir, exist_ok=True)
 
             await asyncio.to_thread(_http_download_file, download_url, zip_path)
@@ -906,10 +840,18 @@ class Plugin:
             except OSError:
                 meta_uid, meta_gid = 0, 0
 
-            critical_entries = {"main.py", "package.json", "dist", "bin"}
-            for entry in os.listdir(src_root):
-                if entry in (".git", "__pycache__", ".DS_Store", "node_modules"):
-                    continue
+            # Install critical entries first so dist/ is never cleared before main.py succeeds.
+            critical_order = ("main.py", "package.json", "bin", "dist")
+            critical_entries = set(critical_order)
+            all_entries = [
+                e for e in os.listdir(src_root)
+                if e not in (".git", "__pycache__", ".DS_Store", "node_modules")
+            ]
+            ordered_entries = [e for e in critical_order if e in all_entries] + sorted(
+                e for e in all_entries if e not in critical_entries
+            )
+
+            for entry in ordered_entries:
                 sp = os.path.join(src_root, entry)
                 dp = os.path.join(plugin_dir, entry)
 
@@ -1054,8 +996,15 @@ class Plugin:
                     if val not in seen:
                         seen.add(val)
                         non_game_ids.append(val)
+        raw_selected = data.get("selectedAppId")
+        if isinstance(raw_selected, int) and not isinstance(raw_selected, bool):
+            selected_app_id = raw_selected
+        elif isinstance(raw_selected, str) and raw_selected.isdigit():
+            selected_app_id = int(raw_selected)
+        else:
+            selected_app_id = DEFAULT_SETTINGS["selectedAppId"]
         return {
-            "selectedAppId": data.get("selectedAppId", DEFAULT_SETTINGS["selectedAppId"]),
+            "selectedAppId": selected_app_id,
             "nonGameAppIds": non_game_ids,
             "defaults": defaults,
         }

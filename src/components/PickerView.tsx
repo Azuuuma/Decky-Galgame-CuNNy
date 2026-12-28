@@ -30,7 +30,7 @@ export interface PickerViewProps {
   onInitialFocusConsumed?: () => void;
 }
 
-function focusElementInBox(box: HTMLDivElement | null | undefined) {
+export function focusElementInBox(box: HTMLDivElement | null | undefined) {
   if (!box) return;
   const btn = box.querySelector(
     'button, [tabindex]:not([tabindex="-1"])'
@@ -115,7 +115,6 @@ export function PickerView({
                 alignItems: "center",
                 position: centerLabels ? "relative" : undefined,
                 width: "100%",
-                fontWeight: item.selected ? 700 : 400,
               }}
             >
               <span

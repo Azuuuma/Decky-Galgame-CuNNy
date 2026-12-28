@@ -103,19 +103,26 @@ fi
 W_OUT="${W_OUT:-1920}"
 H_OUT="${H_OUT:-1080}"
 
+is_valid_dim() {
+  local w=$(( 10#$1 )) h=$(( 10#$2 ))
+  [ "$w" -ge 320 ] && [ "$w" -le 7680 ] && [ "$h" -ge 240 ] && [ "$h" -le 4320 ]
+}
+
 NESTED_ARGS=()
 NESTED_LOG="auto"
-if [ -n "$EXPLICIT_W" ] && [ -n "$EXPLICIT_H" ]; then
-  NESTED_ARGS=("-w" "$EXPLICIT_W" "-h" "$EXPLICIT_H")
-  NESTED_LOG="${EXPLICIT_W}x${EXPLICIT_H}"
+if [ -n "$EXPLICIT_W" ] && [ -n "$EXPLICIT_H" ] && is_valid_dim "$EXPLICIT_W" "$EXPLICIT_H"; then
+  NESTED_ARGS=("-w" "$(( 10#$EXPLICIT_W ))" "-h" "$(( 10#$EXPLICIT_H ))")
+  NESTED_LOG="$(( 10#$EXPLICIT_W ))x$(( 10#$EXPLICIT_H ))"
 else
   AUTO_NESTED="${CUNNY_AUTO_NESTED:-}"
   if [ "$AUTO_NESTED" = "off" ] || [ "$AUTO_NESTED" = "none" ] || [ "$AUTO_NESTED" = "0" ]; then
     NESTED_LOG="auto(uncapped)"
-  elif [[ "$AUTO_NESTED" =~ ^([0-9]+)x([0-9]+)$ ]]; then
-    NESTED_ARGS=("-w" "${BASH_REMATCH[1]}" "-h" "${BASH_REMATCH[2]}")
-    NESTED_LOG="auto(${BASH_REMATCH[1]}x${BASH_REMATCH[2]})"
-  elif [[ "$W_OUT" =~ ^[0-9]+$ ]] && [[ "$H_OUT" =~ ^[0-9]+$ ]] && { [ "$W_OUT" -gt 1280 ] || [ "$H_OUT" -gt 800 ]; }; then
+  elif [[ "$AUTO_NESTED" =~ ^([0-9]+)x([0-9]+)$ ]] && is_valid_dim "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"; then
+    AW=$(( 10#${BASH_REMATCH[1]} ))
+    AH=$(( 10#${BASH_REMATCH[2]} ))
+    NESTED_ARGS=("-w" "$AW" "-h" "$AH")
+    NESTED_LOG="auto(${AW}x${AH})"
+  elif [[ "$W_OUT" =~ ^[0-9]+$ ]] && [[ "$H_OUT" =~ ^[0-9]+$ ]] && { [ "$(( 10#$W_OUT ))" -gt 1280 ] || [ "$(( 10#$H_OUT ))" -gt 800 ]; }; then
     # Default to 720p nested XWayland virtual display on >800p displays (1080p/2K/4K)
     # so 720p Galgames render natively for crisp CuNNy upscaling; higher-res titles can set CUNNY_AUTO_NESTED.
     NESTED_ARGS=("-w" "1280" "-h" "720")
@@ -126,8 +133,8 @@ fi
 CUNNY_MAX_W="${CUNNY_MAX_INPUT_WIDTH:-1984}"
 CUNNY_MAX_H="${CUNNY_MAX_INPUT_HEIGHT:-1280}"
 if [ "${#NESTED_ARGS[@]}" -eq 4 ]; then
-  REQ_MAX_W=$(( NESTED_ARGS[1] + 64 ))
-  REQ_MAX_H=$(( NESTED_ARGS[3] + 80 ))
+  REQ_MAX_W=$(( 10#${NESTED_ARGS[1]} + 64 ))
+  REQ_MAX_H=$(( 10#${NESTED_ARGS[3]} + 80 ))
   [ "$REQ_MAX_W" -gt 3840 ] && REQ_MAX_W=3840
   [ "$REQ_MAX_H" -gt 2160 ] && REQ_MAX_H=2160
   [ -z "${CUNNY_MAX_INPUT_WIDTH:-}" ] && [ "$REQ_MAX_W" -gt "$CUNNY_MAX_W" ] && CUNNY_MAX_W="$REQ_MAX_W"

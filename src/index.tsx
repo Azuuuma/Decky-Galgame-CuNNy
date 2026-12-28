@@ -27,7 +27,7 @@ import {
   updatePlugin,
 } from "./api";
 import { PickerField } from "./components/PickerField";
-import { PickerView } from "./components/PickerView";
+import { PickerView, focusElementInBox } from "./components/PickerView";
 import type { PickerViewFooterLink, PickerViewItem } from "./components/PickerView";
 import {
   AUTO_CHECK_COOLDOWN_MS,
@@ -107,15 +107,7 @@ function Content({ lockedAppId }: ContentProps) {
       const target = lastPickerRef.current === "nonGame" ? "game" : lastPickerRef.current;
       lastPickerRef.current = null;
       const timer = setTimeout(() => {
-        const box = pickerRefs.current[target];
-        if (!box) return;
-        const btn = box.querySelector(
-          'button, [tabindex]:not([tabindex="-1"])'
-        ) as HTMLElement | null;
-        if (btn) {
-          btn.focus();
-          btn.scrollIntoView({ block: "nearest" });
-        }
+        focusElementInBox(pickerRefs.current[target]);
       }, 40);
       return () => clearTimeout(timer);
     }
@@ -165,6 +157,14 @@ function Content({ lockedAppId }: ContentProps) {
   nonGameAppIdsRef.current = nonGameAppIds;
   const selectedAppIdRef = useRef<number | null>(selectedAppId);
   selectedAppIdRef.current = selectedAppId;
+  const mountedRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const refreshCunnyEnv = useCallback(() => {
     checkCunnyEnv()
@@ -173,11 +173,13 @@ function Content({ lockedAppId }: ContentProps) {
         const ready = Boolean(res?.cunny_run && res?.gamescope_bin && path);
         cachedCunnyPath = path;
         cachedCunnyInstalled = ready;
+        if (!mountedRef.current) return;
         setCunnyPath(path);
         setCunnyInstalled(ready);
       })
       .catch(() => {
         cachedCunnyInstalled = false;
+        if (!mountedRef.current) return;
         setCunnyInstalled(false);
       });
   }, []);
@@ -346,48 +348,42 @@ function Content({ lockedAppId }: ContentProps) {
 
   const refreshInstalledApps = useCallback(async () => {
     if (lockedAppId != null) return;
-    const pickDefaultApp = (list: SimpleApp[]) => {
+    const selectPreferredApp = (list: SimpleApp[], keepUnlistedPreferred: boolean) => {
       const nonGameSetNow = new Set(nonGameAppIdsRef.current);
       const firstGame = list.find((a) => !nonGameSetNow.has(a.appid));
-      return (firstGame ?? list[0])?.appid ?? null;
+      const fallbackId = (firstGame ?? list[0])?.appid ?? null;
+      setSelectedAppId((prev) => {
+        const preferred = prev ?? cachedSettings.selectedAppId;
+        if (preferred != null && list.some((a) => a.appid === preferred)) {
+          return preferred;
+        }
+        if (keepUnlistedPreferred && preferred != null) {
+          return preferred;
+        }
+        return fallbackId;
+      });
     };
+
     const storeApps = loadInstalledAppsFromStore();
     if (storeApps.length > 0) {
       setInstalledApps(storeApps);
-      setSelectedAppId((prev) => {
-        const preferred = prev ?? cachedSettings.selectedAppId;
-        if (preferred != null && storeApps.some((a) => a.appid === preferred)) {
-          return preferred;
-        }
-        if (preferred != null) return preferred;
-        return pickDefaultApp(storeApps);
-      });
+      selectPreferredApp(storeApps, true);
     }
     try {
       const backendApps = await getInstalledGames();
+      if (!mountedRef.current) return;
       const merged = mergeWithBackendApps(
         storeApps,
         Array.isArray(backendApps) ? backendApps : []
       );
       setInstalledApps(merged);
-      setSelectedAppId((prev) => {
-        const preferred = prev ?? cachedSettings.selectedAppId;
-        if (preferred != null && merged.some((a) => a.appid === preferred)) {
-          return preferred;
-        }
-        return pickDefaultApp(merged);
-      });
+      selectPreferredApp(merged, false);
     } catch {
+      if (!mountedRef.current) return;
       if (storeApps.length === 0) {
         setInstalledApps([]);
       } else {
-        setSelectedAppId((prev) => {
-          const preferred = prev ?? cachedSettings.selectedAppId;
-          if (preferred != null && storeApps.some((a) => a.appid === preferred)) {
-            return preferred;
-          }
-          return pickDefaultApp(storeApps);
-        });
+        selectPreferredApp(storeApps, false);
       }
     }
   }, [lockedAppId]);
@@ -541,6 +537,7 @@ function Content({ lockedAppId }: ContentProps) {
         const msg = rel?.restarting ? t.updateSuccessReload : t.updateSuccessManual;
         setUpdateMsg(msg);
         cachedUpdateInfo = null;
+        lastAutoNotifiedVersion = "";
         setUpdateInfo(null);
         notify({ title: t.pluginUpdateTitle, body: msg });
       } else {
@@ -578,7 +575,6 @@ function Content({ lockedAppId }: ContentProps) {
     if (!cunnyPath) return "";
     return buildLaunchCommand(
       {
-        model: shaderModel,
         nestedRes,
         lang,
         fpsLimit,
@@ -586,7 +582,15 @@ function Content({ lockedAppId }: ContentProps) {
       },
       cunnyPath
     );
-  }, [cunnyPath, shaderModel, nestedRes, lang, fpsLimit, useWineD3D]);
+  }, [cunnyPath, nestedRes, lang, fpsLimit, useWineD3D]);
+
+  const resetOptionsToDefaults = useCallback(() => {
+    const d = defaultsRef.current;
+    setNestedRes(d.nestedRes);
+    setLang(d.lang);
+    setFpsLimit(d.fpsLimit);
+    setUseWineD3D(engineInfo?.found && engineInfo.recommendWineD3D ? true : d.useWineD3D);
+  }, [engineInfo]);
 
   const handleApply = async () => {
     if (selectedAppId == null) return;
@@ -624,11 +628,7 @@ function Content({ lockedAppId }: ContentProps) {
     SteamClient.Apps.SetAppLaunchOptions(selectedAppId, backup);
     await clearBackup(String(selectedAppId));
     setCurrentCmd(backup);
-    const d = defaultsRef.current;
-    setNestedRes(d.nestedRes);
-    setLang(d.lang);
-    setFpsLimit(d.fpsLimit);
-    setUseWineD3D(engineInfo?.found && engineInfo.recommendWineD3D ? true : d.useWineD3D);
+    resetOptionsToDefaults();
     notify({
       title: t.toastRestored,
       body: backup ? backup : t.toastCleared,
@@ -698,11 +698,7 @@ function Content({ lockedAppId }: ContentProps) {
 
             if (appid === selectedAppId) {
               setCurrentCmd(original);
-              const d = defaultsRef.current;
-              setNestedRes(d.nestedRes);
-              setLang(d.lang);
-              setFpsLimit(d.fpsLimit);
-              setUseWineD3D(engineInfo?.found && engineInfo.recommendWineD3D ? true : d.useWineD3D);
+              resetOptionsToDefaults();
             }
           } else if (hasBackup) {
             clearedBackupIds.push(key);
@@ -949,7 +945,7 @@ function Content({ lockedAppId }: ContentProps) {
           <PanelSection>
             <PanelSectionRow>
               <PickerField
-                label={<span style={{ fontWeight: 700 }}>{t.shaderModel}</span>}
+                label={t.shaderModel}
                 options={SHADER_MODELS}
                 selectedValue={shaderModel}
                 containerRef={(el) => {
@@ -962,7 +958,7 @@ function Content({ lockedAppId }: ContentProps) {
             {lockedAppId == null && (
               <PanelSectionRow>
                 <PickerField
-                  label={<span style={{ fontWeight: 700 }}>{t.game}</span>}
+                  label={t.game}
                   options={gameOptions}
                   selectedValue={selectedAppId ?? -1}
                   containerRef={(el) => {

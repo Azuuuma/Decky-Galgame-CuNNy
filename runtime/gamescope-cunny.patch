@@ -5558,7 +5558,7 @@ index cb2e2bc..b990042 100644
  src += protocols_client_src
  
 diff --git a/src/rendervulkan.cpp b/src/rendervulkan.cpp
-index ffdf96e..aedf1af 100644
+index ffdf96e..ca3b5e2 100644
 --- a/src/rendervulkan.cpp
 +++ b/src/rendervulkan.cpp
 @@ -49,6 +49,11 @@
@@ -5844,14 +5844,19 @@ index ffdf96e..aedf1af 100644
  #define SHADER(type, array) shaderInfos[SHADER_TYPE_##type] = {array , sizeof(array)}
  	SHADER(BLIT, cs_composite_blit);
  	SHADER(BLUR, cs_composite_blur);
-@@ -964,10 +1127,18 @@ bool CVulkanDevice::createShaders()
+@@ -963,11 +1126,22 @@ bool CVulkanDevice::createShaders()
+ 		SHADER(NIS, cs_nis);
  	}
  	SHADER(RGB_TO_NV12, cs_rgb_to_nv12);
- 	SHADER(ANIME4K_2X_CNN_UL, cs_anime4k_2x_cnn_ul);
-+	SHADER(CUNNY_8X32_NVL, cs_cunny_8x32_nvl);
-+	if (m_bSupportsCunnyWmma)
-+		SHADER(CUNNY_8X32_NVL_WMMA, cs_cunny_8x32_nvl_wmma);
-+	SHADER(CUNNY_FAST_NVL, cs_cunny_fast_nvl);
+-	SHADER(ANIME4K_2X_CNN_UL, cs_anime4k_2x_cnn_ul);
++	if (m_bSupportsFp16)
++	{
++		SHADER(ANIME4K_2X_CNN_UL, cs_anime4k_2x_cnn_ul);
++		SHADER(CUNNY_8X32_NVL, cs_cunny_8x32_nvl);
++		if (m_bSupportsCunnyWmma)
++			SHADER(CUNNY_8X32_NVL_WMMA, cs_cunny_8x32_nvl_wmma);
++		SHADER(CUNNY_FAST_NVL, cs_cunny_fast_nvl);
++	}
 +	SHADER(CUNNY_LANCZOS, cs_cunny_lanczos);
  #undef SHADER
  
@@ -5863,7 +5868,7 @@ index ffdf96e..aedf1af 100644
  		VkShaderModuleCreateInfo shaderCreateInfo = {
  			.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
  			.codeSize = shaderInfos[i].size,
-@@ -985,15 +1156,73 @@ bool CVulkanDevice::createShaders()
+@@ -985,15 +1159,78 @@ bool CVulkanDevice::createShaders()
  	return true;
  }
  
@@ -5912,6 +5917,9 @@ index ffdf96e..aedf1af 100644
 +
 +bool CVulkanDevice::createCunnyModelPipelines(GamescopeCunnyModel model)
  {
++	if (!m_bSupportsFp16)
++		return false;
++
 +	const uint32_t modelIdx = static_cast<uint32_t>(model);
 +	if (modelIdx >= static_cast<uint32_t>(GamescopeCunnyModel::CUNNY_MODEL_COUNT))
 +		return false;
@@ -5919,6 +5927,8 @@ index ffdf96e..aedf1af 100644
 +	const uint32_t passCount = cunnyModelPassCount(model);
 +	const bool useWmma = (model == GamescopeCunnyModel::CUNNY_8X32_NVL) && m_bSupportsCunnyWmma;
 +	const ShaderType shaderType = cunnyModelShaderType(model, useWmma);
++	if (m_shaderModules[shaderType] == VK_NULL_HANDLE)
++		return false;
 +
  	VkSpecializationMapEntry passEntry = {
  		.constantID = 8,
@@ -5939,7 +5949,7 @@ index ffdf96e..aedf1af 100644
  		VkSpecializationInfo specInfo = {
  			.mapEntryCount = 1,
  			.pMapEntries = &passEntry,
-@@ -1005,17 +1234,19 @@ bool CVulkanDevice::createAnime4kULPipelines()
+@@ -1005,17 +1242,19 @@ bool CVulkanDevice::createAnime4kULPipelines()
  			.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
  			.stage = {
  				.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
@@ -5962,12 +5972,15 @@ index ffdf96e..aedf1af 100644
  			return false;
  		}
  	}
-@@ -1023,6 +1254,80 @@ bool CVulkanDevice::createAnime4kULPipelines()
+@@ -1023,6 +1262,88 @@ bool CVulkanDevice::createAnime4kULPipelines()
  	return true;
  }
  
 +bool CVulkanDevice::createCunnyLanczosPipelines()
 +{
++	if (m_shaderModules[SHADER_TYPE_CUNNY_LANCZOS] == VK_NULL_HANDLE)
++		return false;
++
 +	VkSpecializationMapEntry passEntry = {
 +		.constantID = 8,
 +		.offset = 0,
@@ -6019,6 +6032,11 @@ index ffdf96e..aedf1af 100644
 +	if (g_wantedUpscaleFilter == GamescopeUpscaleFilter::ANIME4K_2X_CNN_UL ||
 +		g_upscaleFilter == GamescopeUpscaleFilter::ANIME4K_2X_CNN_UL)
 +	{
++		if (!m_bSupportsFp16)
++		{
++			vk_log.errorf("[cunny] GPU lacks Vulkan shaderFloat16 support; CuNNy upscaling disabled, falling back to blit");
++			return true;
++		}
 +		if (!createCunnyModelPipelines(g_cunnyModel))
 +			return false;
 +		return createCunnyLanczosPipelines();
@@ -6043,7 +6061,7 @@ index ffdf96e..aedf1af 100644
  bool CVulkanDevice::createScratchResources()
  {
  	std::vector<VkDescriptorSetLayout> descriptorSetLayouts(m_descriptorSets.size(), m_descriptorSetLayout);
-@@ -1083,6 +1388,190 @@ bool CVulkanDevice::createScratchResources()
+@@ -1083,6 +1404,190 @@ bool CVulkanDevice::createScratchResources()
  		return false;
  	}
  
@@ -6234,7 +6252,7 @@ index ffdf96e..aedf1af 100644
  	VkSemaphoreTypeCreateInfo timelineCreateInfo = {
  		.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
  		.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE,
-@@ -1222,7 +1711,7 @@ void CVulkanDevice::compileAllPipelines()
+@@ -1222,7 +1727,7 @@ void CVulkanDevice::compileAllPipelines()
  {
  	pthread_setname_np( pthread_self(), "gamescope-shdr" );
  
@@ -6243,7 +6261,7 @@ index ffdf96e..aedf1af 100644
  #define SHADER(type, layer_count, max_ycbcr, blur_layers) pipelineInfos[SHADER_TYPE_##type] = {SHADER_TYPE_##type, layer_count, max_ycbcr, blur_layers}
  	SHADER(BLIT, k_nMaxLayers, k_nMaxYcbcrMask_ToPreCompile, 1);
  	SHADER(BLUR, k_nMaxLayers, k_nMaxYcbcrMask_ToPreCompile, k_nMaxBlurLayers);
-@@ -1235,6 +1724,8 @@ void CVulkanDevice::compileAllPipelines()
+@@ -1235,6 +1740,8 @@ void CVulkanDevice::compileAllPipelines()
  #undef SHADER
  
  	for (auto& info : pipelineInfos) {
@@ -6252,7 +6270,7 @@ index ffdf96e..aedf1af 100644
  		for (uint32_t layerCount = 1; layerCount <= info.layerCount; layerCount++) {
  			for (uint32_t ycbcrMask = 0; ycbcrMask < info.ycbcrMask; ycbcrMask++) {
  				for (uint32_t blur_layers = 1; blur_layers <= info.blurLayerCount; blur_layers++) {
-@@ -1329,7 +1820,7 @@ std::unique_ptr<CVulkanCmdBuffer> CVulkanDevice::commandBuffer()
+@@ -1329,7 +1836,7 @@ std::unique_ptr<CVulkanCmdBuffer> CVulkanDevice::commandBuffer()
  	return cmdBuffer;
  }
  
@@ -6261,7 +6279,7 @@ index ffdf96e..aedf1af 100644
  {
  	cmdBuffer->end();
  
-@@ -1349,6 +1840,12 @@ uint64_t CVulkanDevice::submitInternal( CVulkanCmdBuffer* cmdBuffer )
+@@ -1349,6 +1856,12 @@ uint64_t CVulkanDevice::submitInternal( CVulkanCmdBuffer* cmdBuffer )
  	pSignalSemaphores.push_back( m_scratchTimelineSemaphore );
  	ulSignalPoints.push_back( nextSeqNo );
  
@@ -6274,7 +6292,7 @@ index ffdf96e..aedf1af 100644
  	for ( auto &dep : cmdBuffer->GetExternalSignals() )
  	{
  		pSignalSemaphores.push_back( dep.pTimelineSemaphore->pVkSemaphore );
-@@ -1390,9 +1887,9 @@ uint64_t CVulkanDevice::submitInternal( CVulkanCmdBuffer* cmdBuffer )
+@@ -1390,9 +1903,9 @@ uint64_t CVulkanDevice::submitInternal( CVulkanCmdBuffer* cmdBuffer )
  	return nextSeqNo;
  }
  
@@ -6286,7 +6304,7 @@ index ffdf96e..aedf1af 100644
  	m_pendingCmdBufs.emplace(nextSeqNo, std::move(cmdBuffer));
  	return nextSeqNo;
  }
-@@ -1662,6 +2159,21 @@ void CVulkanCmdBuffer::bindTargets(gamescope::Rc<CVulkanTexture> target0, gamesc
+@@ -1662,6 +2175,21 @@ void CVulkanCmdBuffer::bindTargets(gamescope::Rc<CVulkanTexture> target0, gamesc
  		m_textureRefs.emplace_back(std::move(target2));
  }
  
@@ -6308,7 +6326,7 @@ index ffdf96e..aedf1af 100644
  void CVulkanCmdBuffer::clearState()
  {
  	for (auto& texture : m_boundTextures)
-@@ -1704,11 +2216,12 @@ void CVulkanCmdBuffer::dispatch(uint32_t x, uint32_t y, uint32_t z)
+@@ -1704,11 +2232,12 @@ void CVulkanCmdBuffer::dispatch(uint32_t x, uint32_t y, uint32_t z)
  		if (m_targets[i])
  			prepareDestImage(m_targets[i]);
  	}
@@ -6323,7 +6341,7 @@ index ffdf96e..aedf1af 100644
  	std::array<VkDescriptorImageInfo, VKR_SAMPLER_SLOTS> imageDescriptors = {};
  	std::array<VkDescriptorImageInfo, VKR_SAMPLER_SLOTS> ycbcrImageDescriptors = {};
  	std::array<VkDescriptorImageInfo, VKR_TARGET_SLOTS> targetDescriptors = {};
-@@ -1756,6 +2269,56 @@ void CVulkanCmdBuffer::dispatch(uint32_t x, uint32_t y, uint32_t z)
+@@ -1756,6 +2285,56 @@ void CVulkanCmdBuffer::dispatch(uint32_t x, uint32_t y, uint32_t z)
  		.pImageInfo = &targetDescriptors[2],
  	};
  
@@ -6380,7 +6398,7 @@ index ffdf96e..aedf1af 100644
  	writeDescriptorSets[4] = {
  		.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
  		.dstSet = descriptorSet,
-@@ -1796,6 +2359,16 @@ void CVulkanCmdBuffer::dispatch(uint32_t x, uint32_t y, uint32_t z)
+@@ -1796,6 +2375,16 @@ void CVulkanCmdBuffer::dispatch(uint32_t x, uint32_t y, uint32_t z)
  		.pImageInfo = lut3DDescriptor.data(),
  	};
  
@@ -6397,7 +6415,7 @@ index ffdf96e..aedf1af 100644
  	scratchDescriptor.buffer = m_device->m_uploadBuffer;
  	scratchDescriptor.offset = m_renderBufferOffset;
  	scratchDescriptor.range = VK_WHOLE_SIZE;
-@@ -1896,6 +2469,7 @@ void CVulkanCmdBuffer::copyImage(gamescope::Rc<CVulkanTexture> src, gamescope::R
+@@ -1896,6 +2485,7 @@ void CVulkanCmdBuffer::copyImage(gamescope::Rc<CVulkanTexture> src, gamescope::R
  	m_device->vk.CmdCopyImage(m_cmdBuffer, src->vkImage(), VK_IMAGE_LAYOUT_GENERAL, dst->vkImage(), VK_IMAGE_LAYOUT_GENERAL, 1, &region);
  
  	markDirty(dst.get());
@@ -6405,7 +6423,7 @@ index ffdf96e..aedf1af 100644
  	m_textureRefs.emplace_back(std::move(src));
  	m_textureRefs.emplace_back(std::move(dst));
  }
-@@ -1921,6 +2495,7 @@ void CVulkanCmdBuffer::copyBufferToImage(VkBuffer buffer, VkDeviceSize offset, u
+@@ -1921,6 +2511,7 @@ void CVulkanCmdBuffer::copyBufferToImage(VkBuffer buffer, VkDeviceSize offset, u
  	m_device->vk.CmdCopyBufferToImage(m_cmdBuffer, buffer, dst->vkImage(), VK_IMAGE_LAYOUT_GENERAL, 1, &region);
  
  	markDirty(dst.get());
@@ -6413,7 +6431,7 @@ index ffdf96e..aedf1af 100644
  
  	m_textureRefs.emplace_back(std::move(dst));
  }
-@@ -1964,7 +2539,7 @@ void CVulkanCmdBuffer::markDirty(CVulkanTexture *image)
+@@ -1964,7 +2555,7 @@ void CVulkanCmdBuffer::markDirty(CVulkanTexture *image)
  	result->second.dirty = true;
  }
  
@@ -6422,7 +6440,7 @@ index ffdf96e..aedf1af 100644
  {
  	std::vector<VkImageMemoryBarrier> barriers;
  
-@@ -1977,6 +2552,7 @@ void CVulkanCmdBuffer::insertBarrier(bool flush)
+@@ -1977,6 +2568,7 @@ void CVulkanCmdBuffer::insertBarrier(bool flush)
  		.layerCount = 1
  	};
  
@@ -6430,7 +6448,7 @@ index ffdf96e..aedf1af 100644
  	for (auto& pair : m_textureState)
  	{
  		CVulkanTexture *image = pair.first;
-@@ -1989,8 +2565,10 @@ void CVulkanCmdBuffer::insertBarrier(bool flush)
+@@ -1989,8 +2581,10 @@ void CVulkanCmdBuffer::insertBarrier(bool flush)
  		if (!state.discarded && !state.dirty && !state.needsImport && !isExport && !isPresent)
  			continue;
  
@@ -6443,7 +6461,7 @@ index ffdf96e..aedf1af 100644
  
  		if (image->queueFamily == VK_QUEUE_FAMILY_IGNORED)
  			image->queueFamily = m_queueFamily;
-@@ -2015,9 +2593,29 @@ void CVulkanCmdBuffer::insertBarrier(bool flush)
+@@ -2015,9 +2609,29 @@ void CVulkanCmdBuffer::insertBarrier(bool flush)
  		state.needsImport = false;
  	}
  
@@ -6475,7 +6493,7 @@ index ffdf96e..aedf1af 100644
  }
  
  CVulkanDevice g_device;
-@@ -3015,19 +3613,24 @@ static void present_wait_thread_func( void )
+@@ -3015,19 +3629,24 @@ static void present_wait_thread_func( void )
  {
  	uint64_t present_wait_id = 0;
  
@@ -6502,7 +6520,7 @@ index ffdf96e..aedf1af 100644
  				uint64_t vblanktime = get_time_in_nanos();
  				GetVBlankTimer().MarkVBlank( vblanktime, true );
  				mangoapp_output_update( vblanktime );
-@@ -3098,9 +3701,18 @@ void vulkan_present_to_window( void )
+@@ -3098,9 +3717,18 @@ void vulkan_present_to_window( void )
  		.pPresentIds = &presentId,
  	};
  
@@ -6521,7 +6539,7 @@ index ffdf96e..aedf1af 100644
  		.swapchainCount = 1,
  		.pSwapchains = &g_output.swapChain,
  		.pImageIndices = &g_output.nOutImage,
-@@ -3225,7 +3837,22 @@ extern bool g_bOutputHDREnabled;
+@@ -3225,7 +3853,22 @@ extern bool g_bOutputHDREnabled;
  
  bool vulkan_make_swapchain( VulkanOutput_t *pOutput )
  {
@@ -6545,7 +6563,7 @@ index ffdf96e..aedf1af 100644
  	uint32_t formatCount = pOutput->surfaceFormats.size();
  	uint32_t surfaceFormat = formatCount;
  	VkColorSpaceKHR preferredColorSpace = g_bOutputHDREnabled ? VK_COLOR_SPACE_HDR10_ST2084_EXT : VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-@@ -3278,7 +3905,8 @@ bool vulkan_make_swapchain( VulkanOutput_t *pOutput )
+@@ -3278,7 +3921,8 @@ bool vulkan_make_swapchain( VulkanOutput_t *pOutput )
  		.pViewFormats = formats,
  	};
  
@@ -6555,7 +6573,7 @@ index ffdf96e..aedf1af 100644
  
  	VkSwapchainCreateInfoKHR createInfo = {
  		.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
-@@ -3297,7 +3925,7 @@ bool vulkan_make_swapchain( VulkanOutput_t *pOutput )
+@@ -3297,7 +3941,7 @@ bool vulkan_make_swapchain( VulkanOutput_t *pOutput )
  		.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
  		.preTransform = pOutput->surfaceCaps.currentTransform,
  		.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
@@ -6564,7 +6582,7 @@ index ffdf96e..aedf1af 100644
  		.clipped = VK_TRUE,
  	};
  
-@@ -3310,6 +3938,12 @@ bool vulkan_make_swapchain( VulkanOutput_t *pOutput )
+@@ -3310,6 +3954,12 @@ bool vulkan_make_swapchain( VulkanOutput_t *pOutput )
  	g_device.vk.GetSwapchainImagesKHR( g_device.device(), pOutput->swapChain, &imageCount, swapchainImages.data() );
  
  	pOutput->outputImages.resize(imageCount);
@@ -6577,7 +6595,7 @@ index ffdf96e..aedf1af 100644
  
  	for ( uint32_t i = 0; i < pOutput->outputImages.size(); i++ )
  	{
-@@ -3317,6 +3951,9 @@ bool vulkan_make_swapchain( VulkanOutput_t *pOutput )
+@@ -3317,6 +3967,9 @@ bool vulkan_make_swapchain( VulkanOutput_t *pOutput )
  
  		if ( !pOutput->outputImages[i]->BInitFromSwapchain(swapchainImages[i], g_nOutputWidth, g_nOutputHeight, eVkFormat))
  			return false;
@@ -6587,7 +6605,7 @@ index ffdf96e..aedf1af 100644
  	}
  
  	VkFenceCreateInfo fenceInfo = {
-@@ -3341,8 +3978,23 @@ bool vulkan_remake_swapchain( void )
+@@ -3341,8 +3994,23 @@ bool vulkan_remake_swapchain( void )
  	g_device.vk.QueueWaitIdle( g_device.queue() );
  
  	pOutput->outputImages.clear();
@@ -6611,13 +6629,13 @@ index ffdf96e..aedf1af 100644
  
  	// Delete screenshot image to be remade if needed
  	for (auto& pScreenshotImage : pOutput->pScreenshotImages)
-@@ -3553,46 +4205,85 @@ static void update_tmp_images( uint32_t width, uint32_t height )
+@@ -3553,46 +4221,85 @@ static void update_tmp_images( uint32_t width, uint32_t height )
  }
  
  
 -// TODO: Free the textures when anime4k UL is not used anymore
 -static void update_anime4k_ul_buffers(uint32_t width, uint32_t height, uint32_t outWidth, uint32_t outHeight)
-+// TODO: Free the textures when CuNNy is not used anymore
++// Allocate or resize intermediate CuNNy feature/output buffers for the active ring slot.
 +static bool update_anime4k_ul_buffers(uint32_t slot, uint32_t width, uint32_t height, uint32_t outWidth, uint32_t outHeight, uint32_t numTex)
  {
 -    if (g_output.anime4kULLayers[0][0] != nullptr
@@ -6733,7 +6751,7 @@ index ffdf96e..aedf1af 100644
  }
  
  
-@@ -4224,80 +4915,248 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
+@@ -4224,80 +4931,253 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
  		uint32_t outX = inputX * 2;
  		uint32_t outY = inputY * 2;
  
@@ -6828,7 +6846,9 @@ index ffdf96e..aedf1af 100644
 +		else if (model == GamescopeCunnyModel::CUNNY_FAST_NVL)
 +			numTex = 3;
 +
-+		if (!update_anime4k_ul_buffers(slot, inputX, inputY, outX, outY, numTex))
++		if (!g_device.supportsFp16() ||
++		    g_device.cunnyPipeline(model, 0) == VK_NULL_HANDLE ||
++		    !update_anime4k_ul_buffers(slot, inputX, inputY, outX, outY, numTex))
 +		{
 +			cmdBuffer->bindPipeline(g_device.pipeline(SHADER_TYPE_BLIT, frameInfo->layerCount, frameInfo->ycbcrMask(), 0u, frameInfo->colorspaceMask(), outputTF));
 +			bind_all_layers(cmdBuffer.get(), frameInfo);
@@ -6983,7 +7003,10 @@ index ffdf96e..aedf1af 100644
 +		gamescope::Rc<CVulkanTexture> finalTex = g_output.anime4kULOut[slot];
 +		uint32_t finalTexW = outX;
 +		uint32_t finalTexH = outY;
-+		if (wantLanczos && update_cunny_lanczos_buffers(slot, outY, targetW, targetH))
++		if (wantLanczos &&
++		    g_device.cunnyLanczosPipeline(0) != VK_NULL_HANDLE &&
++		    g_device.cunnyLanczosPipeline(1) != VK_NULL_HANDLE &&
++		    update_cunny_lanczos_buffers(slot, outY, targetW, targetH))
 +		{
 +			// Lanczos Pass 0 (Horizontal): outX x outY -> targetW x outY
 +			cmdBuffer->clearState();
@@ -7036,7 +7059,7 @@ index ffdf96e..aedf1af 100644
  	}
  	else if ( frameInfo->blurLayer0 )
  	{
-@@ -4397,7 +5256,17 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
+@@ -4397,7 +5277,17 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
  		}
  	}
  
@@ -10508,7 +10531,7 @@ index 38b50e4..b8d9d40 100644
  #define VKR_MAX_LAYERS 6u
  
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
-index e8fde9f..dadac50 100644
+index e8fde9f..e0ffa25 100644
 --- a/src/steamcompmgr.cpp
 +++ b/src/steamcompmgr.cpp
 @@ -2032,6 +2032,7 @@ paint_cached_base_layer(const gamescope::Rc<commit_t>& commit, const BaseLayerIn
@@ -10701,14 +10724,11 @@ index e8fde9f..dadac50 100644
  
  	// When we have observed both a complete commit and a VBlank, we should request a new frame.
  	if (vblank)
-@@ -8610,6 +8677,18 @@ steamcompmgr_main(int argc, char **argv)
+@@ -8610,6 +8677,15 @@ steamcompmgr_main(int argc, char **argv)
  #endif
  		}
  
-+		static const bool s_bCunnyUncapped = []() {
-+			const char *env = getenv( "CUNNY_UNCAPPED" );
-+			return env && ( strcmp( env, "1" ) == 0 || strcasecmp( env, "true" ) == 0 );
-+		}();
++		static const bool s_bCunnyUncapped = env_to_bool( getenv( "CUNNY_UNCAPPED" ) );
 +		static bool s_bMissedVBlank = false;
 +		static uint64_t s_ulLastPaintStartTime = 0;
 +
@@ -10720,7 +10740,7 @@ index e8fde9f..dadac50 100644
  		// Ask for a new surface every vblank
  		// When we observe a new commit being complete for a surface, we ask for a new frame.
  		// This ensures that FIFO works properly, since otherwise we might ask for a new frame
-@@ -8637,11 +8716,12 @@ steamcompmgr_main(int argc, char **argv)
+@@ -8637,11 +8713,12 @@ steamcompmgr_main(int argc, char **argv)
  			}
  		}
  
@@ -10734,7 +10754,7 @@ index e8fde9f..dadac50 100644
  
  				// When we have observed both a complete commit and a VBlank, we should request a new frame.
  				if (vblank)
-@@ -8654,7 +8734,7 @@ steamcompmgr_main(int argc, char **argv)
+@@ -8654,7 +8731,7 @@ steamcompmgr_main(int argc, char **argv)
  			}
  		}
  
@@ -10743,7 +10763,7 @@ index e8fde9f..dadac50 100644
  
  		if ( s_oLowestFPSLimitScheduleVRR )
  		{
-@@ -8805,6 +8885,7 @@ steamcompmgr_main(int argc, char **argv)
+@@ -8805,6 +8882,7 @@ steamcompmgr_main(int argc, char **argv)
  			hasRepaint = true;
  
  		bool bPainted = false;
@@ -10751,7 +10771,7 @@ index e8fde9f..dadac50 100644
  
  		static int nIgnoredOverlayRepaints = 0;
  
-@@ -8814,6 +8895,8 @@ steamcompmgr_main(int argc, char **argv)
+@@ -8814,6 +8892,8 @@ steamcompmgr_main(int argc, char **argv)
  		if ( cv_adaptive_sync_ignore_overlay )
  			nIgnoredOverlayRepaints = 0;
  
@@ -10760,7 +10780,7 @@ index e8fde9f..dadac50 100644
  		for ( auto &iter : g_VirtualConnectorFocuses )
  		{
  			global_focus_t *pPaintFocus = &iter.second;
-@@ -8898,7 +8981,8 @@ steamcompmgr_main(int argc, char **argv)
+@@ -8898,7 +8978,8 @@ steamcompmgr_main(int argc, char **argv)
  				{
  					case FlipType::Normal:
  					{
@@ -10770,7 +10790,7 @@ index e8fde9f..dadac50 100644
  						break;
  					}
  
-@@ -8953,6 +9037,36 @@ steamcompmgr_main(int argc, char **argv)
+@@ -8953,6 +9034,36 @@ steamcompmgr_main(int argc, char **argv)
  
  			if ( bShouldPaint )
  			{
@@ -10807,7 +10827,7 @@ index e8fde9f..dadac50 100644
  				paint_all( pPaintFocus, eFlipType == FlipType::Async );
  
  				bPainted = true;
-@@ -8970,6 +9084,14 @@ steamcompmgr_main(int argc, char **argv)
+@@ -8970,6 +9081,14 @@ steamcompmgr_main(int argc, char **argv)
  
  		if ( bPainted )
  		{
@@ -10822,7 +10842,7 @@ index e8fde9f..dadac50 100644
  			GetBackend()->OnEndFrame();
  
  			hasRepaint = false;
-@@ -8981,6 +9103,14 @@ steamcompmgr_main(int argc, char **argv)
+@@ -8981,6 +9100,14 @@ steamcompmgr_main(int argc, char **argv)
  				script.Manager().CallHook( "OnPostPaint" );
  			}
  		}
