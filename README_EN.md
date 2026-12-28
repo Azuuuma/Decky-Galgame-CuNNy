@@ -57,6 +57,7 @@ Make sure Decky Loader is already installed on your SteamOS device
    - Pick the Steam or Non-Steam game you want to configure in the plugin (or select **Configure CuNNy** from the game's library context menu to open the plugin panel directly with that game selected)
    - Press `X` on any item in the game list to move it into the **Hidden** submenu fixed at the bottom (press `X` inside **Hidden** to unhide it)
    - `4x16-NVL`, `720P`, 60 FPS cap, and automatic `PROTON_USE_WINED3D=1` recommendations are pre-configured, so **just click Apply and launch the game** (when using a `1080p / 2K / 4K` display, set the game to Windowed Mode at 100% zoom and gamescope will automatically upscale it fullscreen)
+   - The preview section displays the selected game's current launch command so you can tell at a glance whether Apply has been clicked
 
 2. **Optional Tweaks (Not Required)**
    - **Shader** Switch between `4x16-NVL` (balanced, default), `8x32-NVL` (high quality, WMMA-accelerated on supported GPUs), and `Fast-NVL` (lightweight/fast) at the top of the panel

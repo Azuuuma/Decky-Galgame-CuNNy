@@ -159,6 +159,7 @@ function Content() {
   const [selectedAppId, setSelectedAppId] = useState<number | null>(
     () => pendingContextMenuApp?.appid ?? cachedSettings.selectedAppId
   );
+  const [appRefreshSeq, setAppRefreshSeq] = useState<number>(0);
   const [currentCmd, setCurrentCmd] = useState<string>("");
   const [launchOptsReady, setLaunchOptsReady] = useState<boolean>(false);
 
@@ -356,6 +357,7 @@ function Content() {
       setPickerInitialFocusKey(null);
       setConfirmRestoreAll(false);
       setSelectedAppId(app.appid);
+      setAppRefreshSeq((n) => n + 1);
       setInstalledApps((prev) => ensureAppInList(prev, app));
       if (settingsLoadedRef.current) {
         pendingContextMenuApp = null;
@@ -537,7 +539,7 @@ function Content() {
     return () => {
       cancelled = true;
     };
-  }, [selectedAppId, settingsLoaded]);
+  }, [selectedAppId, settingsLoaded, appRefreshSeq]);
 
   const handleCheckUpdate = async () => {
     if (checkingUpdate || updatingPlugin) return;
@@ -684,6 +686,7 @@ function Content() {
     SteamClient.Apps.SetAppLaunchOptions(selectedAppId, backup);
     await clearBackup(String(selectedAppId));
     setCurrentCmd(backup);
+    setLaunchOptsReady(true);
     resetOptionsToDefaults();
     notify({
       title: t.toastRestored,
@@ -754,6 +757,7 @@ function Content() {
 
             if (appid === selectedAppId) {
               setCurrentCmd(original);
+              setLaunchOptsReady(true);
               resetOptionsToDefaults();
             }
           } else if (hasBackup) {
@@ -1066,8 +1070,8 @@ function Content() {
                 <div style={{ fontSize: "16px", lineHeight: 1.15, marginBottom: "8px" }}>{t.previewActions}</div>
                 <div style={{ fontSize: "12px", lineHeight: 1.35, wordBreak: "break-all", opacity: 0.85 }}>
                   <div>
-                    <span>{t.pending}</span>
-                    {generatedCmd || t.empty}
+                    <span>{t.current}</span>
+                    {currentCmd.trim() || t.empty}
                   </div>
                 </div>
               </div>
